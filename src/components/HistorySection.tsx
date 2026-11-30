@@ -31,7 +31,26 @@ const PLATFORM_FILTERS: Array<{ id: HistoryFilter; label: string }> = [
   { id: 'youtube', label: 'YouTube' },
   { id: 'instagram', label: 'Instagram' },
   { id: 'pinterest', label: 'Pinterest' },
+  { id: 'x', label: 'X' },
+  { id: 'snapchat', label: 'Snapchat' },
 ];
+
+function formatPlatformLabel(platform: PlatformType): string {
+  switch (platform) {
+    case 'youtube':
+      return 'YouTube';
+    case 'instagram':
+      return 'Instagram';
+    case 'pinterest':
+      return 'Pinterest';
+    case 'x':
+      return 'X';
+    case 'snapchat':
+      return 'Snapchat';
+    default:
+      return 'Web';
+  }
+}
 
 function formatDateLabel(dateISO: string): string {
   try {
@@ -139,11 +158,11 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
       aria-labelledby="download-history-heading"
       className="rounded-3xl bg-white dark:bg-[#1E1E1E] border border-zinc-200 dark:border-zinc-800 p-4 sm:p-6 overflow-hidden"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="space-y-3">
+        <div className="w-full">
           <h2
             id="download-history-heading"
-            className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-50 truncate"
+            className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-50"
           >
             Download History
           </h2>
@@ -153,7 +172,7 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
         </div>
 
         {entries.length > 0 && !isSelectMode && (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => enterSelectMode()}
@@ -306,9 +325,7 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
                     {entry.title}
                   </p>
                   <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 truncate whitespace-nowrap">
-                    <span className="capitalize">
-                      {entry.platform === 'unknown' ? 'Web' : entry.platform}
-                    </span>
+                    <span>{formatPlatformLabel(entry.platform)}</span>
                     <span className="mx-1" aria-hidden="true">·</span>
                     <span>{entry.qualityLabel}</span>
                     <span className="mx-1" aria-hidden="true">·</span>
@@ -343,28 +360,26 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
                         <Share2 className="w-4 h-4" />
                       </button>
 
-                      {entry.directStreamUrl ? (
-                        <button
-                          type="button"
-                          onClick={() => onRedownload(entry.sourceUrl)}
-                          aria-label="Download again"
-                          title="Download"
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 active:scale-95 transition-transform duration-150 ease-out cursor-pointer"
-                        >
-                          <Download className="w-4 h-4" />
-                        </button>
-                      ) : (
-                        <a
-                          href={entry.sourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label="Open link in browser"
-                          title="Open link"
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-transform duration-150 ease-out"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                      )}
+                      <a
+                        href={entry.directStreamUrl || entry.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Open with Photos or Player"
+                        title="Open with Photos / Player"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 active:scale-95 transition-transform duration-150 ease-out"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() => onRedownload(entry.sourceUrl)}
+                        aria-label="Download again"
+                        title="Download again"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 active:scale-95 transition-transform duration-150 ease-out cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
 
                       <button
                         type="button"

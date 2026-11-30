@@ -1,30 +1,66 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface SplashScreenProps {
+  onStart?: () => void;
   onComplete: () => void;
 }
 
-export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
+export const SplashScreen: React.FC<SplashScreenProps> = ({ onStart, onComplete }) => {
   const [fadingOut, setFadingOut] = useState(false);
 
+  const onStartRef = useRef(onStart);
+  const onCompleteRef = useRef(onComplete);
+  onStartRef.current = onStart;
+  onCompleteRef.current = onComplete;
+
+  const timersRef = useRef<{
+    fade: number | null;
+    done: number | null;
+    skip: number | null;
+  }>({ fade: null, done: null, skip: null });
+  const completedRef = useRef(false);
+
+  const clearAllTimers = () => {
+    if (timersRef.current.fade !== null) {
+      window.clearTimeout(timersRef.current.fade);
+      timersRef.current.fade = null;
+    }
+    if (timersRef.current.done !== null) {
+      window.clearTimeout(timersRef.current.done);
+      timersRef.current.done = null;
+    }
+    if (timersRef.current.skip !== null) {
+      window.clearTimeout(timersRef.current.skip);
+      timersRef.current.skip = null;
+    }
+  };
+
   useEffect(() => {
-    const fadeTimer = window.setTimeout(() => {
+    onStartRef.current?.();
+
+    timersRef.current.fade = window.setTimeout(() => {
       setFadingOut(true);
     }, 3400);
 
-    const doneTimer = window.setTimeout(() => {
-      onComplete();
+    timersRef.current.done = window.setTimeout(() => {
+      if (completedRef.current) return;
+      completedRef.current = true;
+      onCompleteRef.current();
     }, 4000);
 
     return () => {
-      window.clearTimeout(fadeTimer);
-      window.clearTimeout(doneTimer);
+      clearAllTimers();
     };
-  }, [onComplete]);
+  }, []);
 
   const handleSkip = () => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    clearAllTimers();
     setFadingOut(true);
-    window.setTimeout(onComplete, 200);
+    timersRef.current.skip = window.setTimeout(() => {
+      onCompleteRef.current();
+    }, 200);
   };
 
   return (

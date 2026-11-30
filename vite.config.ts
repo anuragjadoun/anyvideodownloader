@@ -18,7 +18,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'RedSeal — Offline Media Downloader',
           short_name: 'RedSeal',
-          description: 'A lightweight, offline-first, ad-free Material Design 3 media downloader and WhatsApp status saver.',
+          description: 'A lightweight, offline-first, ad-free Material Design 3 media downloader for YouTube, Instagram, Pinterest, X, and Snapchat.',
           theme_color: '#DC2626',
           background_color: '#FFFFFF',
           display: 'standalone',

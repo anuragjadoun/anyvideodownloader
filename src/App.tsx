@@ -6,35 +6,38 @@ import { HistorySection } from './components/HistorySection';
 import { QualityBottomSheet } from './components/QualityBottomSheet';
 import { SplashScreen } from './components/SplashScreen';
 import { TopBar } from './components/TopBar';
-import { WhatsAppStatusCard } from './components/WhatsAppStatusCard';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   OfflineFetchError,
   addHistoryEntry,
+  buildCleanMediaFilename,
   clearHistoryEntries,
-  downloadResolvedStream,
   extractFirstValidUrl,
   extractShareParams,
-  fetchMediaMetadata,
+  fetchInstantMetadata,
   loadHistory,
   loadTheme,
   removeHistoryEntries,
   removeHistoryEntry,
+  resolveStreamForQuality,
   saveTheme,
   smartShareMedia,
   toggleFavoriteEntry,
+  triggerDirectMediaDownload,
 } from './services/downloaderService';
 import {
   ActiveDownload,
-  DownloadRequest,
   HistoryEntry,
   MediaMetadata,
+  QualitySelection,
 } from './types/media';
+
+let hasPlayedStartupSplash = false;
 
 export default function App() {
   const isOnline = useOnlineStatus();
 
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(() => !hasPlayedStartupSplash);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [activeTab, setActiveTab] = useState<'download' | 'history'>('download');
@@ -48,11 +51,22 @@ export default function App() {
 
   const [sheetMetadata, setSheetMetadata] = useState<MediaMetadata | null>(null);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
+  const [isResolvingStream, setIsResolvingStream] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [mirrorAttempt, setMirrorAttempt] = useState(0);
 
   const [activeDownloads, setActiveDownloads] = useState<ActiveDownload[]>([]);
-  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const shareHandledRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+
+  const handleSplashStart = useCallback(() => {
+    hasPlayedStartupSplash = true;
+  }, []);
+
+  const handleSplashComplete = useCallback(() => {
+    hasPlayedStartupSplash = true;
+    setShowSplash(false);
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -83,9 +97,11 @@ export default function App() {
       const targetInput = (overrideUrl ?? urlInput).trim();
       setErrorMessage(null);
       setClipboardHint(null);
+      setSheetError(null);
+      setMirrorAttempt(0);
 
       if (!targetInput) {
-        setErrorMessage('Paste or type a YouTube, Instagram, or Pinterest URL first.');
+        setErrorMessage('Paste or type a YouTube, Instagram, Pinterest, X, or Snapchat URL first.');
         return;
       }
 
@@ -98,7 +114,7 @@ export default function App() {
       setIsFetchingMetadata(true);
 
       try {
-        const meta = await fetchMediaMetadata(targetInput);
+        const meta = await fetchInstantMetadata(targetInput);
         setSheetMetadata(meta);
         setIsSheetOpen(true);
       } catch (err) {
@@ -106,7 +122,9 @@ export default function App() {
           setOfflineWarning(err.message);
         } else {
           setErrorMessage(
-            err instanceof Error ? err.message : 'Unable to resolve this media link.'
+            err instanceof Error
+              ? err.message
+              : 'Please enter a valid YouTube, Instagram, Pinterest, X, or Snapchat link.'
           );
         }
       } finally {
@@ -162,89 +180,79 @@ export default function App() {
     setClipboardHint(null);
   };
 
-  const handleStartDownload = async (metadata: MediaMetadata, request: DownloadRequest) => {
+  const handleConfirmQuality = async (metadata: MediaMetadata, selection: QualitySelection) => {
+    setSheetError(null);
+    setIsResolvingStream(true);
+
+    let resolved: {
+      streamUrl: string;
+      container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+      title?: string;
+      thumbnailUrl?: string;
+    };
+
+    try {
+      resolved = await resolveStreamForQuality({
+        metadata,
+        selection,
+        attempt: mirrorAttempt,
+      });
+    } catch (err) {
+      setMirrorAttempt((prev) => prev + 1);
+      setSheetError(
+        err instanceof Error
+          ? err.message
+          : 'Could not resolve direct media stream — tap Download again to retry'
+      );
+      setIsResolvingStream(false);
+      return;
+    }
+
+    setIsResolvingStream(false);
     setIsSheetOpen(false);
 
+    const finalTitle = resolved.title || metadata.title;
+    const finalThumb = resolved.thumbnailUrl || metadata.thumbnailUrl;
+    const cleanFilename = buildCleanMediaFilename(finalTitle, resolved.container);
     const downloadId = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const controller = new AbortController();
-    abortControllersRef.current.set(downloadId, controller);
 
+    // 1. Trigger direct browser file download (no blob: URLs)
+    triggerDirectMediaDownload(resolved.streamUrl, cleanFilename);
+
+    // 2. Show completed download card with native "Open with Photos / Player" action
     setActiveDownloads((prev) => [
       {
         id: downloadId,
-        title: metadata.title,
-        thumbnailUrl: metadata.thumbnailUrl,
+        title: finalTitle,
+        thumbnailUrl: finalThumb,
         platform: metadata.platform,
-        qualityLabel: request.qualityLabel,
+        qualityLabel: selection.qualityLabel,
         sourceUrl: metadata.url,
-        directStreamUrl: request.streamUrl,
-        progress: 0,
+        directStreamUrl: resolved.streamUrl,
+        filename: cleanFilename,
+        progress: 100,
         downloadedMB: 0,
         totalMB: null,
-        status: 'downloading',
-        statusText: 'Starting download...',
+        status: 'completed',
+        statusText: `Ready (${resolved.container})`,
       },
       ...prev,
     ]);
 
-    try {
-      await downloadResolvedStream({
-        downloadId,
-        title: metadata.title,
-        request,
-        signal: controller.signal,
-        onProgress: (update) => {
-          setActiveDownloads((prev) =>
-            prev.map((item) =>
-              item.id === downloadId
-                ? {
-                    ...item,
-                    progress: update.progress,
-                    downloadedMB: update.downloadedMB,
-                    totalMB: update.totalMB,
-                    statusText: update.statusText,
-                    status: update.progress === 100 ? 'completed' : 'downloading',
-                  }
-                : item
-            )
-          );
-        },
-      });
-
-      const entry: HistoryEntry = {
-        id: downloadId,
-        title: metadata.title,
-        author: metadata.author,
-        thumbnailUrl: metadata.thumbnailUrl,
-        platform: metadata.platform,
-        qualityLabel: request.qualityLabel,
-        dateISO: new Date().toISOString(),
-        sourceUrl: metadata.url,
-        directStreamUrl: request.streamUrl,
-        isFavorite: false,
-      };
-      setHistory(addHistoryEntry(entry));
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') {
-        setActiveDownloads((prev) => prev.filter((item) => item.id !== downloadId));
-      } else {
-        setActiveDownloads((prev) =>
-          prev.map((item) =>
-            item.id === downloadId
-              ? {
-                  ...item,
-                  status: 'error',
-                  statusText: 'Download failed',
-                  errorMessage:
-                    err instanceof Error ? err.message : 'Unable to download media stream.',
-                }
-              : item
-          )
-        );
-      }
-    } finally {
-      abortControllersRef.current.delete(downloadId);
-    }
+    // 3. Save resolved directStreamUrl to localStorage History
+    const entry: HistoryEntry = {
+      id: downloadId,
+      title: finalTitle,
+      author: metadata.author,
+      thumbnailUrl: finalThumb,
+      platform: metadata.platform,
+      qualityLabel: selection.qualityLabel,
+      dateISO: new Date().toISOString(),
+      sourceUrl: metadata.url,
+      directStreamUrl: resolved.streamUrl,
+      isFavorite: false,
+    };
+    setHistory(addHistoryEntry(entry));
   };
 
   const handleSmartShare = async (params: { id: string; title: string; url: string }) => {
@@ -255,10 +263,7 @@ export default function App() {
   };
 
   const handleCancelDownload = (id: string) => {
-    const controller = abortControllersRef.current.get(id);
-    if (controller) {
-      controller.abort();
-    }
+    setActiveDownloads((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleDismissDownload = (id: string) => {
@@ -273,7 +278,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-[#121212] text-zinc-900 dark:text-zinc-100">
-      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
+      {showSplash && (
+        <SplashScreen
+          onStart={handleSplashStart}
+          onComplete={handleSplashComplete}
+        />
+      )}
 
       <TopBar
         theme={theme}
@@ -311,24 +321,21 @@ export default function App() {
               }
             />
           ) : (
-            <>
-              <HistorySection
-                entries={history}
-                onRedownload={handleRedownloadFromHistory}
-                onToggleFavorite={(id) => setHistory(toggleFavoriteEntry(id))}
-                onShareEntry={(entry) =>
-                  void handleSmartShare({
-                    id: entry.id,
-                    title: entry.title,
-                    url: entry.directStreamUrl || entry.sourceUrl,
-                  })
-                }
-                onRemoveEntry={(id) => setHistory(removeHistoryEntry(id))}
-                onBatchDelete={(ids) => setHistory(removeHistoryEntries(ids))}
-                onClearAll={() => setHistory(clearHistoryEntries())}
-              />
-              <WhatsAppStatusCard />
-            </>
+            <HistorySection
+              entries={history}
+              onRedownload={handleRedownloadFromHistory}
+              onToggleFavorite={(id) => setHistory(toggleFavoriteEntry(id))}
+              onShareEntry={(entry) =>
+                void handleSmartShare({
+                  id: entry.id,
+                  title: entry.title,
+                  url: entry.directStreamUrl || entry.sourceUrl,
+                })
+              }
+              onRemoveEntry={(id) => setHistory(removeHistoryEntry(id))}
+              onBatchDelete={(ids) => setHistory(removeHistoryEntries(ids))}
+              onClearAll={() => setHistory(clearHistoryEntries())}
+            />
           )}
         </div>
 
@@ -358,8 +365,10 @@ export default function App() {
       <QualityBottomSheet
         isOpen={isSheetOpen}
         metadata={sheetMetadata}
+        isResolvingStream={isResolvingStream}
+        sheetError={sheetError}
         onClose={() => setIsSheetOpen(false)}
-        onStartDownload={(meta, req) => void handleStartDownload(meta, req)}
+        onConfirmQuality={(meta, selection) => void handleConfirmQuality(meta, selection)}
       />
     </div>
   );

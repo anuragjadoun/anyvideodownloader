@@ -4,13 +4,14 @@ import {
   ArrowDownToLine,
   CheckCircle2,
   ClipboardPaste,
+  ExternalLink,
   Loader2,
   RotateCcw,
   Share2,
   WifiOff,
   X,
 } from 'lucide-react';
-import { detectPlatform } from '../services/downloaderService';
+import { detectPlatform, openInExternalPlayer } from '../services/downloaderService';
 import { ActiveDownload } from '../types/media';
 import { MediaThumbnail } from './MediaThumbnail';
 import { PlatformIcon } from './PlatformIcon';
@@ -63,7 +64,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
             Save media cleanly
           </h1>
           <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-            Paste a link from YouTube, Shorts, Instagram Reels, or Pinterest to choose quality and download.
+            Paste a link from YouTube, Instagram, Pinterest, X, or Snapchat to choose quality and download.
           </p>
         </div>
 
@@ -75,7 +76,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                 inputMode="url"
                 value={urlInput}
                 onChange={(e) => onUrlChange(e.target.value)}
-                placeholder="Paste YouTube, Instagram, or Pinterest URL"
+                placeholder="Paste YouTube, Instagram, Pinterest, X, or Snapchat URL"
                 aria-label="Media URL"
                 className="w-full min-h-[52px] pl-4 pr-11 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-[#121212] text-sm sm:text-base text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:bg-white dark:focus:bg-[#121212]"
               />
@@ -137,17 +138,27 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-500 dark:text-zinc-400">
                 <span className="inline-flex items-center gap-1">
                   <PlatformIcon platform="youtube" className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                  YouTube & Shorts
+                  YouTube
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1">
                   <PlatformIcon platform="instagram" className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                  Instagram Reels
+                  Instagram
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1">
                   <PlatformIcon platform="pinterest" className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
                   Pinterest
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <PlatformIcon platform="x" className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
+                  X
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <PlatformIcon platform="snapchat" className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
+                  Snapchat
                 </span>
               </div>
             )}
@@ -294,6 +305,30 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                             : ''}
                       </span>
                     </div>
+
+                    {item.status === 'completed' && item.directStreamUrl && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openInExternalPlayer(item.directStreamUrl!)}
+                          className="min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-transform duration-150 ease-out cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open with Photos / Player</span>
+                        </button>
+
+                        <a
+                          href={item.directStreamUrl}
+                          download={item.filename || 'redseal-media.mp4'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[40px] px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-[#121212] hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.98] text-zinc-700 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-transform duration-150 ease-out"
+                        >
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                          <span>Save File</span>
+                        </a>
+                      </div>
+                    )}
 
                     {item.errorMessage && (
                       <p className="mt-1 text-xs text-red-600 dark:text-red-400">

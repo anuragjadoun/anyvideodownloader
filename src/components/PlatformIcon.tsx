@@ -34,18 +34,21 @@ export const PlatformIcon: React.FC<PlatformIconProps> = ({ platform, className 
     );
   }
 
+  if (platform === 'x') {
+    return (
+      <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+      </svg>
+    );
+  }
+
+  if (platform === 'snapchat') {
+    return (
+      <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 3.2c-2.6 0-4.4 1.8-4.4 4.4v1.8c-.7.2-1.5.1-1.9.6-.4.5.1 1.2.8 1.5.5.2.9.5.8 1-.3 1.4-1.7 2.5-3.2 3-.6.2-.9.8-.5 1.3.7.8 2 1 3 1.3.4.1.6.5.8.9.3.7 1 .9 1.8.7.9-.2 1.8-.4 2.8-.4s1.9.2 2.8.4c.8.2 1.5 0 1.8-.7.2-.4.4-.8.8-.9 1-.3 2.3-.5 3-1.3.4-.5.1-1.1-.5-1.3-1.5-.5-2.9-1.6-3.2-3-.1-.5.3-.8.8-1 .7-.3 1.2-1 .8-1.5-.4-.5-1.2-.4-1.9-.6V7.6c0-2.6-1.8-4.4-4.4-4.4Z" />
+      </svg>
+    );
+  }
+
   return <Globe className={className} aria-hidden="true" />;
 };
-
-export function getPlatformAccentClass(platform: PlatformType): string {
-  switch (platform) {
-    case 'youtube':
-      return 'text-red-600 dark:text-red-400';
-    case 'instagram':
-      return 'text-rose-600 dark:text-rose-400';
-    case 'pinterest':
-      return 'text-red-700 dark:text-red-400';
-    default:
-      return 'text-zinc-600 dark:text-zinc-400';
-  }
-}

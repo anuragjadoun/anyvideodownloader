@@ -45,22 +45,16 @@ function isAllowedMediaHost(hostname: string): boolean {
     '.cdninstagram.com',
     '.fbcdn.net',
     '.pinimg.com',
+    '.twimg.com',
+    '.sc-cdn.net',
+    '.snapchat.com',
+    '.cobalt.tools',
+    '.kwiatekmiki.com',
+    '.wuk.sh',
+    '.kavin.rocks',
+    '.tokhmi.xyz',
+    '.piped.video',
   ];
-
-  const extraHost = (() => {
-    const raw = process.env.RESOLVER_API_URL?.trim();
-    if (!raw) return null;
-    try {
-      const parsed = new URL(raw);
-      return parsed.protocol === 'https:' ? parsed.hostname.toLowerCase() : null;
-    } catch {
-      return null;
-    }
-  })();
-
-  if (extraHost && lower === extraHost) {
-    return true;
-  }
 
   return allowedSuffixes.some((suffix) => lower === suffix.slice(1) || lower.endsWith(suffix));
 }
@@ -96,6 +90,10 @@ function getRefererForHost(hostname: string): string {
   if (lower.endsWith('cdninstagram.com') || lower.endsWith('fbcdn.net')) {
     return 'https://www.instagram.com/';
   }
+  if (lower.endsWith('twimg.com')) return 'https://x.com/';
+  if (lower.endsWith('sc-cdn.net') || lower.endsWith('snapchat.com')) {
+    return 'https://www.snapchat.com/';
+  }
   return 'https://www.youtube.com/';
 }
 
@@ -123,7 +121,6 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
   let currentUrl = validatedUrl;
 
   try {
-    // Follow up to 3 redirects manually while validating every hop against the HTTPS media allowlist
     let upstream: Response | null = null;
     for (let hop = 0; hop < 4; hop++) {
       const response = await fetch(currentUrl.toString(), {

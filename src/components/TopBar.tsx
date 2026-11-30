@@ -67,7 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'border-transparent text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
             }`}
           >
-            <span>History & Status</span>
+            <span>History</span>
             {historyCount > 0 && (
               <span className="font-mono tabular-nums text-xs opacity-75">
                 ({historyCount})

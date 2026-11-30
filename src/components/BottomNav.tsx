@@ -64,7 +64,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 : 'text-zinc-600 dark:text-zinc-400'
             }`}
           >
-            History & Status{historyCount > 0 ? ` (${historyCount})` : ''}
+            History{historyCount > 0 ? ` (${historyCount})` : ''}
           </span>
         </button>
       </div>

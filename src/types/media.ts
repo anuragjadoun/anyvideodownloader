@@ -1,16 +1,10 @@
-export type PlatformType = 'youtube' | 'instagram' | 'pinterest' | 'unknown';
-
-export interface ResolvedFormatOption {
-  id: string;
-  label: string;
-  resolution: string;
-  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-  kind: 'video' | 'audio';
-  fps?: '30fps' | '60fps';
-  hasAudio?: boolean;
-  bitrateLabel?: string;
-  url: string;
-}
+export type PlatformType =
+  | 'youtube'
+  | 'instagram'
+  | 'pinterest'
+  | 'x'
+  | 'snapchat'
+  | 'unknown';
 
 export interface MediaMetadata {
   url: string;
@@ -18,19 +12,16 @@ export interface MediaMetadata {
   mediaKindLabel: string;
   title: string;
   author: string;
-  durationSeconds: number;
-  durationLabel: string;
   thumbnailUrl: string;
   mediaId?: string;
-  formats: ResolvedFormatOption[];
-  resolvedVia: 'api' | 'pinterest-client';
 }
 
-export interface DownloadRequest {
+export interface QualitySelection {
   qualityLabel: string;
+  videoQuality: string;
+  downloadMode: 'auto' | 'audio';
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-  streamUrl: string;
-  resolvedVia: 'api' | 'pinterest-client';
+  fps: '30fps' | '60fps';
 }
 
 export interface ActiveDownload {
@@ -41,6 +32,7 @@ export interface ActiveDownload {
   qualityLabel: string;
   sourceUrl: string;
   directStreamUrl?: string;
+  filename?: string;
   progress: number | null;
   downloadedMB: number;
   totalMB: number | null;
@@ -60,15 +52,4 @@ export interface HistoryEntry {
   sourceUrl: string;
   directStreamUrl?: string;
   isFavorite?: boolean;
-}
-
-export interface WhatsAppStatusItem {
-  id: string;
-  name: string;
-  kind: 'image' | 'video';
-  previewUrl: string;
-  size: number;
-  lastModified: number;
-  file: File;
-  saved: boolean;
 }
