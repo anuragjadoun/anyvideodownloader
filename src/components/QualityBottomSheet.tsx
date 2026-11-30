@@ -407,7 +407,7 @@ export const QualityBottomSheet: React.FC<QualityBottomSheetProps> = ({
             {isResolvingStream ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Connecting mirror...</span>
+                <span>Preparing download...</span>
               </>
             ) : (
               <>

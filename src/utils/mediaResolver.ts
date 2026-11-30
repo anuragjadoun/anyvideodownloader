@@ -18,7 +18,15 @@ const PIPED_CLIENT_NODES = [
 
 const INVIDIOUS_CLIENT_NODES = [
   'https://inv.nadeko.net',
+  'https://invidious.nerdvpn.de',
+  'https://invidious.jing.rocks',
 ];
+
+const PRE_RESOLVE_TTL_MS = 180_000;
+const preResolveCache = new Map<
+  string,
+  { expiresAt: number; promise: Promise<ResolvedMediaResult> }
+>();
 
 function decodeHtmlEntities(str: string): string {
   return str
@@ -94,7 +102,7 @@ export function extractElevenCharYouTubeId(url: string): string | undefined {
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 8000
+  timeoutMs = 5000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -757,7 +765,7 @@ async function tryApiResolveBonus(params: {
   }
 }
 
-export async function resolveMediaHybrid(params: {
+async function runFreshResolution(params: {
   metadata: MediaMetadata;
   selection: QualitySelection;
   attempt: number;
@@ -807,5 +815,73 @@ export async function resolveMediaHybrid(params: {
     };
   }
 
-  throw new Error('Mirror busy — tap Download again to try the next server');
+  throw new Error('Unable to fetch video stream for this link. Please check that the post is public and try again.');
+}
+
+function getCacheKey(metadata: MediaMetadata, selection: QualitySelection): string {
+  if (metadata.platform !== 'youtube' && selection.downloadMode === 'auto') {
+    return `${metadata.url}::auto::default`;
+  }
+  return `${metadata.url}::${selection.downloadMode}::${selection.videoQuality}::${selection.container}`;
+}
+
+export function prefetchMediaResolution(metadata: MediaMetadata): void {
+  const defaultSelection: QualitySelection = {
+    qualityLabel: '720p HD (MP4)',
+    videoQuality: '720',
+    downloadMode: 'auto',
+    container: 'MP4',
+    fps: '30fps',
+  };
+  const key = getCacheKey(metadata, defaultSelection);
+  const existing = preResolveCache.get(key);
+  if (existing && existing.expiresAt > Date.now()) {
+    return;
+  }
+
+  const promise = runFreshResolution({
+    metadata,
+    selection: defaultSelection,
+    attempt: 0,
+  }).catch((err) => {
+    preResolveCache.delete(key);
+    throw err;
+  });
+
+  preResolveCache.set(key, {
+    expiresAt: Date.now() + PRE_RESOLVE_TTL_MS,
+    promise,
+  });
+}
+
+export async function resolveMediaHybrid(params: {
+  metadata: MediaMetadata;
+  selection: QualitySelection;
+  attempt: number;
+}): Promise<ResolvedMediaResult> {
+  const { metadata, selection, attempt } = params;
+  const key = getCacheKey(metadata, selection);
+
+  if (attempt === 0) {
+    const cached = preResolveCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      try {
+        return await cached.promise;
+      } catch {
+        preResolveCache.delete(key);
+      }
+    }
+  }
+
+  const promise = runFreshResolution(params).catch((err) => {
+    preResolveCache.delete(key);
+    throw err;
+  });
+
+  preResolveCache.set(key, {
+    expiresAt: Date.now() + PRE_RESOLVE_TTL_MS,
+    promise,
+  });
+
+  return promise;
 }

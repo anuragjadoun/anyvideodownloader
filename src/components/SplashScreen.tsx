@@ -37,7 +37,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onStart, onComplete 
 
   useEffect(() => {
     try {
-      sessionStorage.setItem('redseal_splash_done', '1');
+      sessionStorage.setItem('redseal_splash_v1', '1');
     } catch {
       // Ignore storage access errors
     }

@@ -6,8 +6,11 @@ import {
 } from '../types/media';
 import {
   extractElevenCharYouTubeId,
+  prefetchMediaResolution,
   resolveMediaHybrid,
 } from '../utils/mediaResolver';
+
+export { prefetchMediaResolution };
 
 const THEME_STORAGE_KEY = 'redseal_theme_v1';
 const HISTORY_STORAGE_KEY = 'redseal_history_v1';

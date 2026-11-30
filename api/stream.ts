@@ -28,7 +28,6 @@ function sendError(res: ResLike, statusCode: number, message: string): void {
 function isAllowedMediaHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
 
-  // Block raw IP addresses, localhost, and internal hosts
   if (
     net.isIP(lower) ||
     lower === 'localhost' ||
@@ -55,6 +54,8 @@ function isAllowedMediaHost(hostname: string): boolean {
     '.tokhmi.xyz',
     '.piped.video',
     '.nadeko.net',
+    '.nerdvpn.de',
+    '.jing.rocks',
     '.private.coffee',
     '.adminforge.de',
   ];
@@ -121,18 +122,28 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
   }
 
   const filename = sanitizeDownloadFilename(rawFilename);
+  const rangeHeader =
+    typeof req.headers.range === 'string' && req.headers.range.trim().length > 0
+      ? req.headers.range
+      : undefined;
+
   let currentUrl = validatedUrl;
 
   try {
     let upstream: Response | null = null;
     for (let hop = 0; hop < 4; hop++) {
+      const fetchHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Referer: getRefererForHost(currentUrl.hostname),
+        Accept: '*/*',
+      };
+      if (rangeHeader) {
+        fetchHeaders.Range = rangeHeader;
+      }
+
       const response = await fetch(currentUrl.toString(), {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-          Referer: getRefererForHost(currentUrl.hostname),
-          Accept: '*/*',
-        },
+        headers: fetchHeaders,
         redirect: 'manual',
       });
 
@@ -170,14 +181,21 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
           : 'video/mp4';
     const contentType =
       rawType && rawType !== 'application/octet-stream' ? rawType : inferredType;
-    const contentLength = upstream.headers.get('content-length');
 
-    res.statusCode = 200;
+    const contentLength = upstream.headers.get('content-length');
+    const contentRange = upstream.headers.get('content-range');
+    const acceptRanges = upstream.headers.get('accept-ranges') || 'bytes';
+
+    res.statusCode = upstream.status === 206 ? 206 : 200;
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Accept-Ranges', acceptRanges);
     res.setHeader('Cache-Control', 'no-store');
     if (contentLength) {
       res.setHeader('Content-Length', contentLength);
+    }
+    if (contentRange) {
+      res.setHeader('Content-Range', contentRange);
     }
 
     const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream);

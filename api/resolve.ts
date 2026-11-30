@@ -22,15 +22,24 @@ interface ResolvedStreamResult {
   mirror: string;
 }
 
+const REQUEST_TIMEOUT_MS = 5000;
+
 const COBALT_NODES = [
   'https://api.cobalt.tools/',
   'https://cobalt-api.kwiatekmiki.com/',
   'https://co.wuk.sh/api/json',
 ];
 
+const INVIDIOUS_NODES = [
+  'https://inv.nadeko.net',
+  'https://invidious.nerdvpn.de',
+  'https://invidious.jing.rocks',
+];
+
 const PIPED_NODES = [
   'https://pipedapi.kavin.rocks',
-  'https://pipedapi.tokhmi.xyz',
+  'https://pipedapi.adminforge.de',
+  'https://api.piped.private.coffee',
 ];
 
 function sendJson(res: ResLike, statusCode: number, data: unknown): void {
@@ -209,6 +218,14 @@ function detectSupportedPlatform(rawUrl: string): {
   return null;
 }
 
+function isDirectHttpsMedia(url: unknown): url is string {
+  return (
+    typeof url === 'string' &&
+    url.startsWith('https://') &&
+    !/\.m3u8(\?|$)/i.test(url)
+  );
+}
+
 function decodeHtmlEntities(str: string): string {
   return str
     .replace(/&amp;/g, '&')
@@ -236,320 +253,107 @@ function extractMetaTag(html: string, key: string): string | null {
   return match?.[1] ? decodeHtmlEntities(match[1]) : null;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseTargetHeight(rawQuality: string): number {
+  const q = rawQuality.toLowerCase();
+  if (q === 'max' || q === 'best' || q === 'best available') return 1080;
+  const match = q.match(/(\d{3,4})/);
+  return match ? Number(match[1]) : 720;
+}
+
 function normalizeCobaltQuality(rawQuality: string): string {
   const q = rawQuality.toLowerCase();
-  if (q === 'best' || q === 'best available') return 'max';
+  if (q === 'best' || q === 'best available' || q === 'max') return 'max';
   const match = q.match(/(\d{3,4})/);
   return match ? match[1] : '720';
 }
 
-async function tryCobaltNodes(params: {
+async function querySingleCobaltNode(params: {
+  endpoint: string;
   targetUrl: string;
   platform: PlatformType;
   selectedQuality: string;
   isAudio: boolean;
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-  mirrorOffset: number;
-}): Promise<ResolvedStreamResult | null> {
-  const { targetUrl, platform, selectedQuality, isAudio, container, mirrorOffset } = params;
-  const videoQuality = normalizeCobaltQuality(selectedQuality);
+}): Promise<ResolvedStreamResult> {
+  const { endpoint, targetUrl, platform, selectedQuality, isAudio, container } = params;
+  const res = await fetchWithTimeout(endpoint, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'RedSeal/1.0',
+    },
+    body: JSON.stringify({
+      url: targetUrl,
+      videoQuality: normalizeCobaltQuality(selectedQuality),
+      downloadMode: isAudio ? 'audio' : 'auto',
+      audioFormat: isAudio ? (container === 'MP3' ? 'mp3' : 'm4a') : undefined,
+    }),
+  });
 
-  const orderedNodes = COBALT_NODES.map(
-    (_, idx) => COBALT_NODES[(idx + mirrorOffset) % COBALT_NODES.length]
-  );
-
-  for (const endpoint of orderedNodes) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'User-Agent': 'RedSeal/1.0',
-        },
-        body: JSON.stringify({
-          url: targetUrl,
-          videoQuality,
-          downloadMode: isAudio ? 'audio' : 'auto',
-          audioFormat: isAudio ? (container === 'MP3' ? 'mp3' : 'm4a') : undefined,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-
-      if (!res.ok) continue;
-
-      const data = (await res.json()) as {
-        status?: string;
-        url?: string;
-        filename?: string;
-        picker?: Array<{ url?: string; type?: string }>;
-      };
-
-      const directUrl =
-        (typeof data.url === 'string' && data.url.startsWith('https://') ? data.url : null) ||
-        data.picker?.find((p) => typeof p.url === 'string' && p.url.startsWith('https://'))?.url ||
-        null;
-
-      if (directUrl) {
-        return {
-          platform,
-          streamUrl: directUrl,
-          container,
-          filename: data.filename,
-          mirror: new URL(endpoint).hostname,
-        };
-      }
-    } catch {
-      clearTimeout(timer);
-    }
+  if (!res.ok) {
+    throw new Error(`Cobalt HTTP ${res.status}`);
   }
 
-  return null;
-}
+  const data = (await res.json()) as {
+    status?: string;
+    url?: string;
+    filename?: string;
+    picker?: Array<{ url?: string; type?: string }>;
+  };
 
-interface PipedStream {
-  url?: string;
-  format?: string;
-  quality?: string;
-  mimeType?: string;
-  videoOnly?: boolean;
-  bitrate?: number;
-  fps?: number;
-}
+  const directUrl =
+    (isDirectHttpsMedia(data.url) ? data.url : null) ||
+    data.picker?.find((p) => isDirectHttpsMedia(p.url))?.url ||
+    null;
 
-async function tryPipedYouTube(params: {
-  videoId: string;
-  selectedQuality: string;
-  isAudio: boolean;
-  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-  preferredFps: '30fps' | '60fps';
-  mirrorOffset: number;
-}): Promise<ResolvedStreamResult | null> {
-  const { videoId, selectedQuality, isAudio, container, preferredFps, mirrorOffset } = params;
-  const orderedNodes = PIPED_NODES.map(
-    (_, idx) => PIPED_NODES[(idx + mirrorOffset) % PIPED_NODES.length]
-  );
-
-  const targetHeight = (() => {
-    const m = selectedQuality.match(/(\d{3,4})/);
-    return m ? Number(m[1]) : 1080;
-  })();
-
-  for (const base of orderedNodes) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const res = await fetch(`${base}/streams/${encodeURIComponent(videoId)}`, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-
-      const data = (await res.json()) as {
-        title?: string;
-        thumbnailUrl?: string;
-        videoStreams?: PipedStream[];
-        audioStreams?: PipedStream[];
-      };
-
-      if (isAudio) {
-        const audioStreams = (data.audioStreams || [])
-          .filter((s) => typeof s.url === 'string' && s.url.startsWith('https://'))
-          .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-
-        const preferred =
-          audioStreams.find((s) =>
-            container === 'M4A'
-              ? s.mimeType?.includes('mp4') || s.format === 'M4A'
-              : s.mimeType?.includes('webm')
-          ) || audioStreams[0];
-
-        if (preferred?.url) {
-          return {
-            platform: 'youtube',
-            streamUrl: preferred.url,
-            container,
-            title: data.title,
-            thumbnailUrl: data.thumbnailUrl,
-            mirror: new URL(base).hostname,
-          };
-        }
-        continue;
-      }
-
-      const videoStreams = (data.videoStreams || []).filter(
-        (s) => typeof s.url === 'string' && s.url.startsWith('https://')
-      );
-      if (videoStreams.length === 0) continue;
-
-      const parseQ = (q?: string): number => {
-        const m = q?.match(/(\d{3,4})/);
-        return m ? Number(m[1]) : 0;
-      };
-
-      const wantFps = preferredFps === '60fps' ? 60 : 30;
-      const scored = videoStreams.map((s) => {
-        const h = parseQ(s.quality);
-        let score = 10000 - Math.abs(h - targetHeight);
-        if (h === targetHeight) score += 5000;
-        if (!s.videoOnly) score += 2500;
-        if (container === 'MP4' && (s.mimeType?.includes('mp4') || s.format === 'MPEG_4')) {
-          score += 900;
-        }
-        if (container === 'WEBM' && (s.mimeType?.includes('webm') || s.format === 'WEBM')) {
-          score += 900;
-        }
-        if ((s.fps || 30) >= 50 && wantFps === 60) score += 300;
-        return { stream: s, score };
-      });
-
-      scored.sort((a, b) => b.score - a.score);
-      const best = scored[0]?.stream;
-      if (best?.url) {
-        return {
-          platform: 'youtube',
-          streamUrl: best.url,
-          container,
-          title: data.title,
-          thumbnailUrl: data.thumbnailUrl,
-          mirror: new URL(base).hostname,
-        };
-      }
-    } catch {
-      clearTimeout(timer);
-    }
+  if (!directUrl) {
+    throw new Error('Cobalt missing URL');
   }
 
-  return null;
+  return {
+    platform,
+    streamUrl: directUrl,
+    container,
+    filename: data.filename,
+    mirror: new URL(endpoint).hostname,
+  };
 }
 
-async function tryInvidiousYouTube(params: {
-  videoId: string;
-  selectedQuality: string;
-  isAudio: boolean;
-  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-  preferredFps: '30fps' | '60fps';
-}): Promise<ResolvedStreamResult | null> {
-  const { videoId, selectedQuality, isAudio, container, preferredFps } = params;
-  const targetHeight = (() => {
-    const m = selectedQuality.match(/(\d{3,4})/);
-    return m ? Number(m[1]) : 720;
-  })();
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7500);
+// Method A: YouTube Watch Page VISITOR_DATA + Parallel Innertube IOS & ANDROID_VR
+async function fetchYouTubeVisitorData(videoId: string): Promise<string | undefined> {
   try {
-    const res = await fetch(
-      `https://inv.nadeko.net/api/v1/videos/${encodeURIComponent(videoId)}`,
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=en`,
       {
-        headers: { Accept: 'application/json', 'User-Agent': 'RedSeal/1.0' },
-        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
       }
     );
-    clearTimeout(timer);
-    if (!res.ok) return null;
-
-    const data = (await res.json()) as {
-      title?: string;
-      videoThumbnails?: Array<{ url?: string; width?: number }>;
-      formatStreams?: Array<{
-        url?: string;
-        type?: string;
-        qualityLabel?: string;
-        resolution?: string;
-        container?: string;
-        fps?: number;
-      }>;
-      adaptiveFormats?: Array<{
-        url?: string;
-        type?: string;
-        qualityLabel?: string;
-        resolution?: string;
-        container?: string;
-        bitrate?: string | number;
-        fps?: number;
-      }>;
-    };
-
-    const bestThumb = data.videoThumbnails
-      ?.slice()
-      .sort((a, b) => (b.width || 0) - (a.width || 0))
-      .find((t) => typeof t.url === 'string' && t.url.startsWith('https://'))?.url;
-
-    if (isAudio) {
-      const audioList = (data.adaptiveFormats || [])
-        .filter((f) => typeof f.url === 'string' && f.url.startsWith('https://') && f.type?.startsWith('audio/'))
-        .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0));
-
-      const chosen =
-        audioList.find((f) =>
-          container === 'M4A' ? f.type?.includes('mp4') : f.type?.includes('webm')
-        ) || audioList[0];
-
-      if (chosen?.url) {
-        return {
-          platform: 'youtube',
-          streamUrl: chosen.url,
-          container,
-          title: data.title,
-          thumbnailUrl: bestThumb,
-          mirror: 'inv.nadeko.net',
-        };
-      }
-      return null;
-    }
-
-    const muxed = (data.formatStreams || []).filter(
-      (f) => typeof f.url === 'string' && f.url.startsWith('https://')
-    );
-    const adaptiveVideo = (data.adaptiveFormats || []).filter(
-      (f) => typeof f.url === 'string' && f.url.startsWith('https://') && f.type?.startsWith('video/')
-    );
-
-    const candidates = [
-      ...muxed.map((f) => ({ item: f, isMuxed: true })),
-      ...adaptiveVideo.map((f) => ({ item: f, isMuxed: false })),
-    ];
-    if (candidates.length === 0) return null;
-
-    const wantFps = preferredFps === '60fps' ? 60 : 30;
-    const scored = candidates.map(({ item, isMuxed }) => {
-      const qStr = item.resolution || item.qualityLabel || '';
-      const qMatch = qStr.match(/(\d{3,4})/);
-      const h = qMatch ? Number(qMatch[1]) : 0;
-      let score = 10000 - Math.abs(h - targetHeight);
-      if (h === targetHeight) score += 5000;
-      if (isMuxed) score += 4500;
-      if (container === 'MP4' && (item.container?.toLowerCase() === 'mp4' || item.type?.includes('mp4'))) {
-        score += 1200;
-      }
-      if (container === 'WEBM' && (item.container?.toLowerCase() === 'webm' || item.type?.includes('webm'))) {
-        score += 1200;
-      }
-      if ((item.fps || 30) >= 50 && wantFps === 60) score += 300;
-      return { item, score };
-    });
-
-    scored.sort((a, b) => b.score - a.score);
-    const best = scored[0]?.item;
-    if (best?.url) {
-      return {
-        platform: 'youtube',
-        streamUrl: best.url,
-        container,
-        title: data.title,
-        thumbnailUrl: bestThumb,
-        mirror: 'inv.nadeko.net',
-      };
-    }
-    return null;
+    if (!res.ok) return undefined;
+    const html = await res.text();
+    const match = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/);
+    return match?.[1];
   } catch {
-    clearTimeout(timer);
-    return null;
+    return undefined;
   }
 }
 
@@ -572,476 +376,404 @@ interface InnertubePlayerResponse {
   };
 }
 
-async function tryInnertubeFallback(params: {
+async function queryInnertubeClient(params: {
+  videoId: string;
+  visitorData?: string;
+  selectedQuality: string;
+  isAudio: boolean;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+  preferredFps: '30fps' | '60fps';
+  profile: 'IOS' | 'ANDROID_VR';
+}): Promise<ResolvedStreamResult> {
+  const { videoId, visitorData, selectedQuality, isAudio, container, preferredFps, profile } = params;
+
+  const clientConfig =
+    profile === 'IOS'
+      ? {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '19.29.1',
+            deviceMake: 'Apple',
+            deviceModel: 'iPhone16,2',
+            osName: 'iPhone',
+            osVersion: '17.5.1',
+            hl: 'en',
+            gl: 'US',
+          },
+          userAgent: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
+        }
+      : {
+          client: {
+            clientName: 'ANDROID_VR',
+            clientVersion: '1.56.21',
+            deviceMake: 'Oculus',
+            deviceModel: 'Quest 3',
+            osName: 'Android',
+            osVersion: '12L',
+            androidSdkVersion: 32,
+            hl: 'en',
+            gl: 'US',
+          },
+          userAgent:
+            'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+        };
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'User-Agent': clientConfig.userAgent,
+  };
+  if (visitorData) {
+    headers['X-Goog-Visitor-Id'] = visitorData;
+  }
+
+  const res = await fetchWithTimeout(
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        videoId,
+        context: {
+          client: clientConfig.client,
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`Innertube ${profile} HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as InnertubePlayerResponse;
+  const muxed = (data.streamingData?.formats || []).filter((f) => isDirectHttpsMedia(f.url));
+  const adaptive = (data.streamingData?.adaptiveFormats || []).filter((f) =>
+    isDirectHttpsMedia(f.url)
+  );
+
+  if (isAudio) {
+    const audioList = adaptive
+      .filter((f) => f.mimeType?.startsWith('audio/'))
+      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+
+    const chosen =
+      audioList.find((f) =>
+        container === 'M4A' ? f.mimeType?.includes('mp4') : f.mimeType?.includes('webm')
+      ) || audioList[0];
+
+    if (!chosen?.url) {
+      throw new Error(`Innertube ${profile} no audio`);
+    }
+
+    return {
+      platform: 'youtube',
+      streamUrl: chosen.url,
+      container,
+      title: data.videoDetails?.title,
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      mirror: `innertube-${profile.toLowerCase()}`,
+    };
+  }
+
+  // Strongly prioritize muxed MP4 (video+audio) so 480p/1080p always matches a playable MP4 stream
+  const targetHeight = parseTargetHeight(selectedQuality);
+  const wantFps = preferredFps === '60fps' ? 60 : 30;
+
+  const pool =
+    muxed.length > 0
+      ? muxed.map((f) => ({ ...f, isMuxed: true }))
+      : adaptive
+          .filter((f) => f.mimeType?.startsWith('video/'))
+          .map((f) => ({ ...f, isMuxed: false }));
+
+  if (pool.length === 0) {
+    throw new Error(`Innertube ${profile} no video formats`);
+  }
+
+  const scored = pool.map((f) => {
+    const h = f.height || 0;
+    let score = 10000 - Math.abs(h - targetHeight);
+    if (h === targetHeight) score += 5000;
+    if (f.isMuxed) score += 4500;
+    if (container === 'MP4' && f.mimeType?.includes('mp4')) score += 1200;
+    if (container === 'WEBM' && f.mimeType?.includes('webm')) score += 1200;
+    if ((f.fps || 30) >= 50 && wantFps === 60) score += 300;
+    return { item: f, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0]?.item;
+  if (!best?.url) {
+    throw new Error(`Innertube ${profile} no matching stream`);
+  }
+
+  return {
+    platform: 'youtube',
+    streamUrl: best.url,
+    container,
+    title: data.videoDetails?.title,
+    thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    mirror: `innertube-${profile.toLowerCase()}`,
+  };
+}
+
+async function resolveYouTubeViaVisitorDataAndInnertube(params: {
   videoId: string;
   selectedQuality: string;
   isAudio: boolean;
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
   preferredFps: '30fps' | '60fps';
-}): Promise<ResolvedStreamResult | null> {
-  const { videoId, selectedQuality, isAudio, container, preferredFps } = params;
-
-  const clientProfiles = [
-    {
-      client: {
-        clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-        clientVersion: '2.0',
-        hl: 'en',
-        gl: 'US',
-      },
-      thirdParty: { embedUrl: 'https://www.youtube.com/' },
-      userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 TV Safari/537.36',
-    },
-    {
-      client: {
-        clientName: 'IOS',
-        clientVersion: '19.45.4',
-        deviceModel: 'iPhone16,2',
-        hl: 'en',
-        gl: 'US',
-      },
-      userAgent: 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X)',
-    },
-  ];
-
-  const targetHeight = (() => {
-    const m = selectedQuality.match(/(\d{3,4})/);
-    return m ? Number(m[1]) : 720;
-  })();
-
-  for (const profile of clientProfiles) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'User-Agent': profile.userAgent,
-        },
-        body: JSON.stringify({
-          videoId,
-          context: {
-            client: profile.client,
-            ...(profile.thirdParty ? { thirdParty: profile.thirdParty } : {}),
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-
-      const data = (await res.json()) as InnertubePlayerResponse;
-      const muxed = (data.streamingData?.formats || []).filter(
-        (f) => typeof f.url === 'string' && f.url.startsWith('https://')
-      );
-      const adaptive = (data.streamingData?.adaptiveFormats || []).filter(
-        (f) => typeof f.url === 'string' && f.url.startsWith('https://')
-      );
-
-      if (isAudio) {
-        const audioList = adaptive
-          .filter((f) => f.mimeType?.startsWith('audio/'))
-          .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-        const chosen =
-          audioList.find((f) =>
-            container === 'M4A' ? f.mimeType?.includes('mp4') : f.mimeType?.includes('webm')
-          ) || audioList[0];
-        if (chosen?.url) {
-          return {
-            platform: 'youtube',
-            streamUrl: chosen.url,
-            container,
-            title: data.videoDetails?.title,
-            mirror: 'youtube-embedded',
-          };
-        }
-        continue;
-      }
-
-      const candidates = [
-        ...muxed.map((f) => ({ ...f, isMuxed: true })),
-        ...adaptive
-          .filter((f) => f.mimeType?.startsWith('video/'))
-          .map((f) => ({ ...f, isMuxed: false })),
-      ];
-      if (candidates.length === 0) continue;
-
-      const wantFps = preferredFps === '60fps' ? 60 : 30;
-      const scored = candidates.map((f) => {
-        const h = f.height || 0;
-        let score = 10000 - Math.abs(h - targetHeight);
-        if (h === targetHeight) score += 5000;
-        if (f.isMuxed) score += 2500;
-        if (container === 'MP4' && f.mimeType?.includes('mp4')) score += 900;
-        if (container === 'WEBM' && f.mimeType?.includes('webm')) score += 900;
-        if ((f.fps || 30) >= 50 && wantFps === 60) score += 300;
-        return { item: f, score };
-      });
-      scored.sort((a, b) => b.score - a.score);
-      const best = scored[0]?.item;
-      if (best?.url) {
-        return {
-          platform: 'youtube',
-          streamUrl: best.url,
-          container,
-          title: data.videoDetails?.title,
-          mirror: 'youtube-embedded',
-        };
-      }
-    } catch {
-      clearTimeout(timer);
-    }
-  }
-
-  return null;
+}): Promise<ResolvedStreamResult> {
+  const visitorData = await fetchYouTubeVisitorData(params.videoId);
+  return Promise.any([
+    queryInnertubeClient({ ...params, visitorData, profile: 'IOS' }),
+    queryInnertubeClient({ ...params, visitorData, profile: 'ANDROID_VR' }),
+  ]);
 }
 
-async function tryInstagramHtmlFallback(
-  url: string,
-  mediaId: string | undefined,
-  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3'
-): Promise<ResolvedStreamResult | null> {
-  const candidates = mediaId
-    ? [
-        `https://www.instagram.com/reel/${mediaId}/embed/captioned/`,
-        `https://www.instagram.com/p/${mediaId}/embed/captioned/`,
-        url,
-      ]
-    : [url];
-
-  for (const target of candidates) {
-    const rawHtml = await fetchPublicHtmlFollowingSafeRedirects(
-      target,
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
-    );
-    if (!rawHtml) continue;
-
-    const html = decodeHtmlEntities(rawHtml);
-    const ogVideo =
-      extractMetaTag(html, 'og:video:secure_url') ||
-      extractMetaTag(html, 'og:video:url') ||
-      extractMetaTag(html, 'og:video');
-    if (ogVideo && ogVideo.startsWith('https://') && !/\.m3u8(\?|$)/i.test(ogVideo)) {
-      return {
-        platform: 'instagram',
-        streamUrl: ogVideo,
-        container,
-        title: extractMetaTag(html, 'og:title') || undefined,
-        thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
-        mirror: 'instagram-embed',
-      };
-    }
-
-    const jsonMatch = html.match(/"video_url"\s*:\s*"(https:\/\/[^"]+\.mp4[^"]*)"/i);
-    if (jsonMatch?.[1]) {
-      return {
-        platform: 'instagram',
-        streamUrl: decodeHtmlEntities(jsonMatch[1]),
-        container,
-        title: extractMetaTag(html, 'og:title') || undefined,
-        thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
-        mirror: 'instagram-embed',
-      };
-    }
-  }
-
-  return null;
-}
-
-function scorePinterestMp4(url: string): number {
-  const lower = url.toLowerCase();
-  if (lower.includes('1080p')) return 1080;
-  if (lower.includes('720p')) return 720;
-  if (lower.includes('540p')) return 540;
-  if (lower.includes('480p')) return 480;
-  if (lower.includes('360p')) return 360;
-  if (lower.includes('240p')) return 240;
-  if (lower.includes('/mc/')) return 600;
-  return 400;
-}
-
-async function tryPinterestHtmlFallback(
-  url: string,
-  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3'
-): Promise<ResolvedStreamResult | null> {
-  const rawHtml = await fetchPublicHtmlFollowingSafeRedirects(url);
-  if (!rawHtml) return null;
-
-  const html = decodeHtmlEntities(rawHtml);
-  const ogVideo =
-    extractMetaTag(html, 'og:video:secure_url') ||
-    extractMetaTag(html, 'og:video:url') ||
-    extractMetaTag(html, 'og:video');
-  const mp4Matches =
-    html.match(/https:\/\/v\d*\.pinimg\.com\/videos\/[^"'\s<>\\]+\.mp4(?:\?[^"'\s<>\\]*)?/gi) || [];
-
-  const candidates = new Set<string>();
-  if (ogVideo && ogVideo.startsWith('https://') && /\.mp4(\?|$)/i.test(ogVideo)) {
-    candidates.add(ogVideo);
-  }
-  for (const m of mp4Matches) candidates.add(decodeHtmlEntities(m));
-
-  const ranked = Array.from(candidates).sort(
-    (a, b) => scorePinterestMp4(b) - scorePinterestMp4(a)
+// Method B: Parallel Invidious & Piped Instances
+async function queryInvidiousNode(params: {
+  baseUrl: string;
+  videoId: string;
+  selectedQuality: string;
+  isAudio: boolean;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+  preferredFps: '30fps' | '60fps';
+}): Promise<ResolvedStreamResult> {
+  const { baseUrl, videoId, selectedQuality, isAudio, container, preferredFps } = params;
+  const res = await fetchWithTimeout(
+    `${baseUrl}/api/v1/videos/${encodeURIComponent(videoId)}`,
+    { headers: { Accept: 'application/json', 'User-Agent': 'RedSeal/1.0' } }
   );
-  const best = ranked[0];
-  if (!best) return null;
+  if (!res.ok) {
+    throw new Error(`Invidious HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    title?: string;
+    videoThumbnails?: Array<{ url?: string; width?: number }>;
+    formatStreams?: Array<{
+      url?: string;
+      type?: string;
+      qualityLabel?: string;
+      resolution?: string;
+      container?: string;
+      fps?: number;
+    }>;
+    adaptiveFormats?: Array<{
+      url?: string;
+      type?: string;
+      qualityLabel?: string;
+      resolution?: string;
+      container?: string;
+      bitrate?: string | number;
+      fps?: number;
+    }>;
+  };
+
+  const bestThumb =
+    data.videoThumbnails
+      ?.slice()
+      .sort((a, b) => (b.width || 0) - (a.width || 0))
+      .find((t) => typeof t.url === 'string' && t.url.startsWith('https://'))?.url ||
+    `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  if (isAudio) {
+    const audioList = (data.adaptiveFormats || [])
+      .filter((f) => isDirectHttpsMedia(f.url) && f.type?.startsWith('audio/'))
+      .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0));
+
+    const chosen =
+      audioList.find((f) =>
+        container === 'M4A' ? f.type?.includes('mp4') : f.type?.includes('webm')
+      ) || audioList[0];
+
+    if (!chosen?.url) {
+      throw new Error('Invidious no audio');
+    }
+
+    return {
+      platform: 'youtube',
+      streamUrl: chosen.url,
+      container,
+      title: data.title,
+      thumbnailUrl: bestThumb,
+      mirror: new URL(baseUrl).hostname,
+    };
+  }
+
+  const muxed = (data.formatStreams || []).filter((f) => isDirectHttpsMedia(f.url));
+  const adaptiveVideo = (data.adaptiveFormats || []).filter(
+    (f) => isDirectHttpsMedia(f.url) && f.type?.startsWith('video/')
+  );
+
+  const pool =
+    muxed.length > 0
+      ? muxed.map((item) => ({ item, isMuxed: true }))
+      : adaptiveVideo.map((item) => ({ item, isMuxed: false }));
+
+  if (pool.length === 0) {
+    throw new Error('Invidious no video formats');
+  }
+
+  const targetHeight = parseTargetHeight(selectedQuality);
+  const wantFps = preferredFps === '60fps' ? 60 : 30;
+  const scored = pool.map(({ item, isMuxed }) => {
+    const qStr = item.resolution || item.qualityLabel || '';
+    const qMatch = qStr.match(/(\d{3,4})/);
+    const h = qMatch ? Number(qMatch[1]) : 0;
+    let score = 10000 - Math.abs(h - targetHeight);
+    if (h === targetHeight) score += 5000;
+    if (isMuxed) score += 4500;
+    if (container === 'MP4' && (item.container?.toLowerCase() === 'mp4' || item.type?.includes('mp4'))) {
+      score += 1200;
+    }
+    if (container === 'WEBM' && (item.container?.toLowerCase() === 'webm' || item.type?.includes('webm'))) {
+      score += 1200;
+    }
+    if ((item.fps || 30) >= 50 && wantFps === 60) score += 300;
+    return { item, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0]?.item;
+  if (!best?.url) {
+    throw new Error('Invidious no match');
+  }
 
   return {
-    platform: 'pinterest',
-    streamUrl: best,
+    platform: 'youtube',
+    streamUrl: best.url,
     container,
-    title: extractMetaTag(html, 'og:title') || undefined,
-    thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
-    mirror: 'pinterest-html',
+    title: data.title,
+    thumbnailUrl: bestThumb,
+    mirror: new URL(baseUrl).hostname,
   };
 }
 
-interface XVideoVariant {
-  url: string;
-  bitrate: number;
-  resolution: number;
-}
+async function queryPipedNode(params: {
+  baseUrl: string;
+  videoId: string;
+  selectedQuality: string;
+  isAudio: boolean;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+  preferredFps: '30fps' | '60fps';
+}): Promise<ResolvedStreamResult> {
+  const { baseUrl, videoId, selectedQuality, isAudio, container, preferredFps } = params;
+  const res = await fetchWithTimeout(
+    `${baseUrl}/streams/${encodeURIComponent(videoId)}`,
+    { headers: { Accept: 'application/json' } }
+  );
+  if (!res.ok) {
+    throw new Error(`Piped HTTP ${res.status}`);
+  }
 
-function parseResolutionFromVariantUrl(url: string): number {
-  const match = url.match(/\/(\d{2,4})x(\d{2,4})\//);
-  if (!match) return 0;
-  return Math.max(Number(match[1]) || 0, Number(match[2]) || 0);
-}
+  const data = (await res.json()) as {
+    title?: string;
+    thumbnailUrl?: string;
+    videoStreams?: Array<{
+      url?: string;
+      format?: string;
+      quality?: string;
+      mimeType?: string;
+      videoOnly?: boolean;
+      bitrate?: number;
+      fps?: number;
+    }>;
+    audioStreams?: Array<{
+      url?: string;
+      format?: string;
+      mimeType?: string;
+      bitrate?: number;
+    }>;
+  };
 
-function pickBestXVariant(
-  variants: XVideoVariant[],
-  selectedQuality: string
-): XVideoVariant | null {
-  if (variants.length === 0) return null;
-  const sorted = [...variants].sort((a, b) => {
-    if (b.resolution !== a.resolution) return b.resolution - a.resolution;
-    return b.bitrate - a.bitrate;
+  if (isAudio) {
+    const audioStreams = (data.audioStreams || [])
+      .filter((s) => isDirectHttpsMedia(s.url))
+      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+
+    const preferred =
+      audioStreams.find((s) =>
+        container === 'M4A'
+          ? s.mimeType?.includes('mp4') || s.format === 'M4A'
+          : s.mimeType?.includes('webm')
+      ) || audioStreams[0];
+
+    if (!preferred?.url) {
+      throw new Error('Piped no audio');
+    }
+
+    return {
+      platform: 'youtube',
+      streamUrl: preferred.url,
+      container,
+      title: data.title,
+      thumbnailUrl: data.thumbnailUrl,
+      mirror: new URL(baseUrl).hostname,
+    };
+  }
+
+  const videoStreams = (data.videoStreams || []).filter((s) => isDirectHttpsMedia(s.url));
+  const muxed = videoStreams.filter((s) => !s.videoOnly);
+  const pool = muxed.length > 0 ? muxed : videoStreams;
+  if (pool.length === 0) {
+    throw new Error('Piped no video');
+  }
+
+  const targetHeight = parseTargetHeight(selectedQuality);
+  const wantFps = preferredFps === '60fps' ? 60 : 30;
+  const scored = pool.map((s) => {
+    const m = s.quality?.match(/(\d{3,4})/);
+    const h = m ? Number(m[1]) : 0;
+    let score = 10000 - Math.abs(h - targetHeight);
+    if (h === targetHeight) score += 5000;
+    if (!s.videoOnly) score += 4500;
+    if (container === 'MP4' && (s.mimeType?.includes('mp4') || s.format === 'MPEG_4')) {
+      score += 1200;
+    }
+    if (container === 'WEBM' && (s.mimeType?.includes('webm') || s.format === 'WEBM')) {
+      score += 1200;
+    }
+    if ((s.fps || 30) >= 50 && wantFps === 60) score += 300;
+    return { stream: s, score };
   });
 
-  const qLower = selectedQuality.toLowerCase();
-  if (qLower === 'best' || qLower === 'best available') {
-    return sorted[0];
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0]?.stream;
+  if (!best?.url) {
+    throw new Error('Piped no match');
   }
 
-  const targetMatch = qLower.match(/(\d{3,4})/);
-  const targetHeight = targetMatch ? Number(targetMatch[1]) : 720;
-
-  let best = sorted[0];
-  let bestDiff = Infinity;
-  for (const v of sorted) {
-    const diff = Math.abs((v.resolution || 720) - targetHeight);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = v;
-    }
-  }
-  return best;
+  return {
+    platform: 'youtube',
+    streamUrl: best.url,
+    container,
+    title: data.title,
+    thumbnailUrl: data.thumbnailUrl,
+    mirror: new URL(baseUrl).hostname,
+  };
 }
 
-async function tryXTwitterFallback(params: {
-  tweetId: string;
-  selectedQuality: string;
-  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-}): Promise<ResolvedStreamResult | null> {
-  const { tweetId, selectedQuality, container } = params;
-
-  // 1. FxTwitter API
-  {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const res = await fetch(`https://api.fxtwitter.com/status/${encodeURIComponent(tweetId)}`, {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'RedSeal/1.0',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const data = (await res.json()) as {
-          tweet?: {
-            text?: string;
-            media?: {
-              videos?: Array<{
-                url?: string;
-                thumbnail_url?: string;
-                width?: number;
-                height?: number;
-                formats?: Array<{ url?: string; bitrate?: number; container?: string }>;
-              }>;
-            };
-          };
-        };
-
-        const videos = data.tweet?.media?.videos || [];
-        const variants: XVideoVariant[] = [];
-        let thumb: string | undefined;
-
-        for (const v of videos) {
-          if (!thumb && typeof v.thumbnail_url === 'string') {
-            thumb = v.thumbnail_url;
-          }
-          if (Array.isArray(v.formats)) {
-            for (const fmt of v.formats) {
-              if (
-                typeof fmt.url === 'string' &&
-                fmt.url.startsWith('https://') &&
-                (!fmt.container || fmt.container.toLowerCase() === 'mp4' || fmt.url.includes('.mp4'))
-              ) {
-                variants.push({
-                  url: fmt.url,
-                  bitrate: fmt.bitrate || 0,
-                  resolution: parseResolutionFromVariantUrl(fmt.url) || v.height || 0,
-                });
-              }
-            }
-          }
-          if (typeof v.url === 'string' && v.url.startsWith('https://')) {
-            variants.push({
-              url: v.url,
-              bitrate: 0,
-              resolution: parseResolutionFromVariantUrl(v.url) || v.height || 0,
-            });
-          }
-        }
-
-        const chosen = pickBestXVariant(variants, selectedQuality);
-        if (chosen) {
-          const cleanText = data.tweet?.text?.replace(/https?:\/\/t\.co\/\S+/gi, '').trim();
-          return {
-            platform: 'x',
-            streamUrl: chosen.url,
-            container,
-            title: cleanText || `X Video (${tweetId})`,
-            thumbnailUrl: thumb,
-            mirror: 'fxtwitter',
-          };
-        }
-      }
-    } catch {
-      clearTimeout(timer);
-    }
-  }
-
-  // 2. Twitter Syndication fallback
-  {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const res = await fetch(
-        `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(tweetId)}&token=x`,
-        {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-          },
-          signal: controller.signal,
-        }
-      );
-      clearTimeout(timer);
-      if (!res.ok) return null;
-
-      const data = (await res.json()) as {
-        text?: string;
-        mediaDetails?: Array<{
-          media_url_https?: string;
-          video_info?: {
-            variants?: Array<{ url?: string; content_type?: string; bitrate?: number }>;
-          };
-        }>;
-        video?: {
-          poster?: string;
-          variants?: Array<{ src?: string; type?: string }>;
-        };
-      };
-
-      const variants: XVideoVariant[] = [];
-      let thumb: string | undefined;
-
-      for (const detail of data.mediaDetails || []) {
-        if (!thumb && typeof detail.media_url_https === 'string') {
-          thumb = detail.media_url_https;
-        }
-        for (const v of detail.video_info?.variants || []) {
-          if (
-            typeof v.url === 'string' &&
-            v.url.startsWith('https://') &&
-            (!v.content_type || v.content_type.includes('mp4'))
-          ) {
-            variants.push({
-              url: v.url,
-              bitrate: v.bitrate || 0,
-              resolution: parseResolutionFromVariantUrl(v.url),
-            });
-          }
-        }
-      }
-
-      if (variants.length === 0 && data.video?.variants) {
-        if (!thumb && typeof data.video.poster === 'string') {
-          thumb = data.video.poster;
-        }
-        for (const v of data.video.variants) {
-          if (
-            typeof v.src === 'string' &&
-            v.src.startsWith('https://') &&
-            (!v.type || v.type.includes('mp4'))
-          ) {
-            variants.push({
-              url: v.src,
-              bitrate: 0,
-              resolution: parseResolutionFromVariantUrl(v.src),
-            });
-          }
-        }
-      }
-
-      const chosen = pickBestXVariant(variants, selectedQuality);
-      if (!chosen) return null;
-
-      const cleanText = data.text?.replace(/https?:\/\/t\.co\/\S+/gi, '').trim();
-      return {
-        platform: 'x',
-        streamUrl: chosen.url,
-        container,
-        title: cleanText || `X Video (${tweetId})`,
-        thumbnailUrl: thumb,
-        mirror: 'twimg-syndication',
-      };
-    } catch {
-      clearTimeout(timer);
-      return null;
-    }
-  }
-}
-
+// Safe redirect-following HTML fetch for Pinterest, Instagram & Snapchat
 async function fetchPublicHtmlFollowingSafeRedirects(
   initialUrl: string,
-  userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+  userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 ): Promise<string | null> {
   let currentUrl = new URL(initialUrl);
 
   for (let hop = 0; hop < 5; hop++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(currentUrl.toString(), {
+      const res = await fetchWithTimeout(currentUrl.toString(), {
         headers: {
           'User-Agent': userAgent,
           Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
         },
         redirect: 'manual',
-        signal: controller.signal,
       });
-      clearTimeout(timer);
 
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
@@ -1060,7 +792,6 @@ async function fetchPublicHtmlFollowingSafeRedirects(
       if (!res.ok) return null;
       return await res.text();
     } catch {
-      clearTimeout(timer);
       return null;
     }
   }
@@ -1068,12 +799,24 @@ async function fetchPublicHtmlFollowingSafeRedirects(
   return null;
 }
 
-async function trySnapchatHtmlFallback(
+function scorePinterestMp4(url: string): number {
+  const lower = url.toLowerCase();
+  if (lower.includes('1080p')) return 1080;
+  if (lower.includes('720p')) return 720;
+  if (lower.includes('540p')) return 540;
+  if (lower.includes('480p')) return 480;
+  if (lower.includes('360p')) return 360;
+  if (lower.includes('240p')) return 240;
+  if (lower.includes('/mc/')) return 600;
+  return 400;
+}
+
+async function resolvePinterestHtml(
   url: string,
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3'
-): Promise<ResolvedStreamResult | null> {
+): Promise<ResolvedStreamResult> {
   const rawHtml = await fetchPublicHtmlFollowingSafeRedirects(url);
-  if (!rawHtml) return null;
+  if (!rawHtml) throw new Error('Pinterest HTML unreachable');
 
   const html = decodeHtmlEntities(rawHtml);
   const ogVideo =
@@ -1081,8 +824,286 @@ async function trySnapchatHtmlFallback(
     extractMetaTag(html, 'og:video:url') ||
     extractMetaTag(html, 'og:video');
 
-  let streamUrl: string | null =
-    ogVideo && ogVideo.startsWith('https://') ? ogVideo : null;
+  const mp4Matches =
+    html.match(/https:\/\/v\d*\.pinimg\.com\/videos\/[^"'\s<>\\]+\.mp4(?:\?[^"'\s<>\\]*)?/gi) ||
+    [];
+
+  const candidates = new Set<string>();
+  if (isDirectHttpsMedia(ogVideo) && /\.mp4(\?|$)/i.test(ogVideo)) {
+    candidates.add(ogVideo);
+  }
+  for (const m of mp4Matches) {
+    const clean = decodeHtmlEntities(m);
+    if (isDirectHttpsMedia(clean)) candidates.add(clean);
+  }
+
+  const ranked = Array.from(candidates).sort(
+    (a, b) => scorePinterestMp4(b) - scorePinterestMp4(a)
+  );
+  const best = ranked[0];
+  if (!best) throw new Error('Pinterest no MP4 stream');
+
+  return {
+    platform: 'pinterest',
+    streamUrl: best,
+    container,
+    title: extractMetaTag(html, 'og:title') || undefined,
+    thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
+    mirror: 'pinterest-html',
+  };
+}
+
+interface XVideoVariant {
+  url: string;
+  bitrate: number;
+  resolution: number;
+}
+
+function parseXVariantResolution(url: string): number {
+  const match = url.match(/\/(\d{2,4})x(\d{2,4})\//);
+  if (!match) return 0;
+  return Math.max(Number(match[1]) || 0, Number(match[2]) || 0);
+}
+
+function pickBestXVariant(variants: XVideoVariant[], selectedQuality: string): XVideoVariant | null {
+  if (variants.length === 0) return null;
+  const sorted = [...variants].sort((a, b) => {
+    if (b.resolution !== a.resolution) return b.resolution - a.resolution;
+    return b.bitrate - a.bitrate;
+  });
+
+  const qLower = selectedQuality.toLowerCase();
+  if (qLower === 'best' || qLower === 'best available' || qLower === 'max') {
+    return sorted[0];
+  }
+
+  const targetHeight = parseTargetHeight(selectedQuality);
+  let best = sorted[0];
+  let bestDiff = Infinity;
+  for (const v of sorted) {
+    const diff = Math.abs((v.resolution || 720) - targetHeight);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = v;
+    }
+  }
+  return best;
+}
+
+async function resolveXViaFxTwitter(params: {
+  tweetId: string;
+  selectedQuality: string;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+}): Promise<ResolvedStreamResult> {
+  const { tweetId, selectedQuality, container } = params;
+  const res = await fetchWithTimeout(
+    `https://api.fxtwitter.com/status/${encodeURIComponent(tweetId)}`,
+    { headers: { Accept: 'application/json', 'User-Agent': 'RedSeal/1.0' } }
+  );
+  if (!res.ok) throw new Error(`FxTwitter HTTP ${res.status}`);
+
+  const data = (await res.json()) as {
+    tweet?: {
+      text?: string;
+      media?: {
+        videos?: Array<{
+          url?: string;
+          thumbnail_url?: string;
+          height?: number;
+          formats?: Array<{ url?: string; bitrate?: number; container?: string }>;
+        }>;
+      };
+    };
+  };
+
+  const variants: XVideoVariant[] = [];
+  let thumb: string | undefined;
+
+  for (const v of data.tweet?.media?.videos || []) {
+    if (!thumb && typeof v.thumbnail_url === 'string') thumb = v.thumbnail_url;
+    for (const fmt of v.formats || []) {
+      if (
+        isDirectHttpsMedia(fmt.url) &&
+        (!fmt.container || fmt.container.toLowerCase() === 'mp4' || fmt.url.includes('.mp4'))
+      ) {
+        variants.push({
+          url: fmt.url,
+          bitrate: fmt.bitrate || 0,
+          resolution: parseXVariantResolution(fmt.url) || v.height || 0,
+        });
+      }
+    }
+    if (isDirectHttpsMedia(v.url)) {
+      variants.push({
+        url: v.url,
+        bitrate: 0,
+        resolution: parseXVariantResolution(v.url) || v.height || 0,
+      });
+    }
+  }
+
+  const chosen = pickBestXVariant(variants, selectedQuality);
+  if (!chosen) throw new Error('FxTwitter no MP4 variant');
+
+  const cleanText = data.tweet?.text?.replace(/https?:\/\/t\.co\/\S+/gi, '').trim();
+  return {
+    platform: 'x',
+    streamUrl: chosen.url,
+    container,
+    title: cleanText || `X Video (${tweetId})`,
+    thumbnailUrl: thumb,
+    mirror: 'fxtwitter',
+  };
+}
+
+async function resolveXViaSyndication(params: {
+  tweetId: string;
+  selectedQuality: string;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+}): Promise<ResolvedStreamResult> {
+  const { tweetId, selectedQuality, container } = params;
+  const res = await fetchWithTimeout(
+    `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(tweetId)}&token=x`,
+    {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+    }
+  );
+  if (!res.ok) throw new Error(`Syndication HTTP ${res.status}`);
+
+  const data = (await res.json()) as {
+    text?: string;
+    mediaDetails?: Array<{
+      media_url_https?: string;
+      video_info?: {
+        variants?: Array<{ url?: string; content_type?: string; bitrate?: number }>;
+      };
+    }>;
+    video?: {
+      poster?: string;
+      variants?: Array<{ src?: string; type?: string }>;
+    };
+  };
+
+  const variants: XVideoVariant[] = [];
+  let thumb: string | undefined;
+
+  for (const detail of data.mediaDetails || []) {
+    if (!thumb && typeof detail.media_url_https === 'string') thumb = detail.media_url_https;
+    for (const v of detail.video_info?.variants || []) {
+      if (
+        isDirectHttpsMedia(v.url) &&
+        (!v.content_type || v.content_type.includes('mp4'))
+      ) {
+        variants.push({
+          url: v.url,
+          bitrate: v.bitrate || 0,
+          resolution: parseXVariantResolution(v.url),
+        });
+      }
+    }
+  }
+
+  if (variants.length === 0 && data.video?.variants) {
+    if (!thumb && typeof data.video.poster === 'string') thumb = data.video.poster;
+    for (const v of data.video.variants) {
+      if (isDirectHttpsMedia(v.src) && (!v.type || v.type.includes('mp4'))) {
+        variants.push({
+          url: v.src,
+          bitrate: 0,
+          resolution: parseXVariantResolution(v.src),
+        });
+      }
+    }
+  }
+
+  const chosen = pickBestXVariant(variants, selectedQuality);
+  if (!chosen) throw new Error('Syndication no MP4 variant');
+
+  const cleanText = data.text?.replace(/https?:\/\/t\.co\/\S+/gi, '').trim();
+  return {
+    platform: 'x',
+    streamUrl: chosen.url,
+    container,
+    title: cleanText || `X Video (${tweetId})`,
+    thumbnailUrl: thumb,
+    mirror: 'twimg-syndication',
+  };
+}
+
+async function resolveInstagramHtml(
+  url: string,
+  mediaId: string | undefined,
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3'
+): Promise<ResolvedStreamResult> {
+  const mobileUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+  const candidates = mediaId
+    ? [
+        `https://www.instagram.com/reel/${mediaId}/embed/captioned/`,
+        `https://www.instagram.com/p/${mediaId}/embed/captioned/`,
+        url,
+      ]
+    : [url];
+
+  for (const target of candidates) {
+    const rawHtml = await fetchPublicHtmlFollowingSafeRedirects(target, mobileUa);
+    if (!rawHtml) continue;
+
+    const html = decodeHtmlEntities(rawHtml);
+    const ogVideo =
+      extractMetaTag(html, 'og:video:secure_url') ||
+      extractMetaTag(html, 'og:video:url') ||
+      extractMetaTag(html, 'og:video');
+    if (isDirectHttpsMedia(ogVideo)) {
+      return {
+        platform: 'instagram',
+        streamUrl: ogVideo,
+        container,
+        title: extractMetaTag(html, 'og:title') || undefined,
+        thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
+        mirror: 'instagram-html',
+      };
+    }
+
+    const jsonMatch = html.match(/"video_url"\s*:\s*"(https:\/\/[^"]+\.mp4[^"]*)"/i);
+    if (jsonMatch?.[1]) {
+      const cleaned = decodeHtmlEntities(jsonMatch[1]);
+      if (isDirectHttpsMedia(cleaned)) {
+        return {
+          platform: 'instagram',
+          streamUrl: cleaned,
+          container,
+          title: extractMetaTag(html, 'og:title') || undefined,
+          thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
+          mirror: 'instagram-html',
+        };
+      }
+    }
+  }
+
+  throw new Error('Instagram no MP4 stream');
+}
+
+async function resolveSnapchatHtml(
+  url: string,
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3'
+): Promise<ResolvedStreamResult> {
+  const mobileUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+  const rawHtml = await fetchPublicHtmlFollowingSafeRedirects(url, mobileUa);
+  if (!rawHtml) throw new Error('Snapchat HTML unreachable');
+
+  const html = decodeHtmlEntities(rawHtml);
+  const ogVideo =
+    extractMetaTag(html, 'og:video:secure_url') ||
+    extractMetaTag(html, 'og:video:url') ||
+    extractMetaTag(html, 'og:video');
+
+  let streamUrl: string | null = isDirectHttpsMedia(ogVideo) ? ogVideo : null;
 
   if (!streamUrl) {
     const nextDataMatch = rawHtml.match(
@@ -1093,7 +1114,7 @@ async function trySnapchatHtmlFallback(
       const mp4Match =
         decodedJson.match(/https:\/\/[^"'\s<>\\]+\.mp4(?:\?[^"'\s<>\\]*)?/i) ||
         decodedJson.match(/https:\/\/[^"'\s<>\\]+\.sc-cdn\.net\/[^"'\s<>\\]+/i);
-      if (mp4Match?.[0]) {
+      if (mp4Match?.[0] && isDirectHttpsMedia(mp4Match[0])) {
         streamUrl = mp4Match[0];
       }
     }
@@ -1103,12 +1124,12 @@ async function trySnapchatHtmlFallback(
     const fallbackMatch =
       html.match(/https:\/\/[^"'\s<>\\]+\.sc-cdn\.net\/[^"'\s<>\\]+\.mp4[^"'\s<>\\]*/i) ||
       html.match(/https:\/\/[^"'\s<>\\]+\.mp4(?:\?[^"'\s<>\\]*)?/i);
-    if (fallbackMatch?.[0]) {
+    if (fallbackMatch?.[0] && isDirectHttpsMedia(fallbackMatch[0])) {
       streamUrl = fallbackMatch[0];
     }
   }
 
-  if (!streamUrl || !streamUrl.startsWith('https://')) return null;
+  if (!streamUrl) throw new Error('Snapchat no MP4 stream');
 
   return {
     platform: 'snapchat',
@@ -1144,7 +1165,6 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
         ? 'M4A'
         : 'MP4';
   const preferredFps: '30fps' | '60fps' = body.fps === '60fps' ? '60fps' : '30fps';
-  const mirrorOffset = typeof body.attempt === 'number' ? Math.max(0, body.attempt) : 0;
 
   if (!rawUrl) {
     sendJson(res, 400, { error: 'Please provide a media URL.' });
@@ -1159,102 +1179,70 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
     return;
   }
 
-  // 1. Primary: Public Cobalt-Compatible API Nodes
-  const cobaltResult = await tryCobaltNodes({
-    targetUrl: detected.normalizedUrl,
-    platform: detected.platform,
-    selectedQuality,
-    isAudio,
-    container,
-    mirrorOffset,
-  });
-  if (cobaltResult) {
-    sendJson(res, 200, cobaltResult);
-    return;
-  }
+  const tasks: Array<Promise<ResolvedStreamResult>> = [
+    ...COBALT_NODES.map((endpoint) =>
+      querySingleCobaltNode({
+        endpoint,
+        targetUrl: detected.normalizedUrl,
+        platform: detected.platform,
+        selectedQuality,
+        isAudio,
+        container,
+      })
+    ),
+  ];
 
-  // 2. Secondary: Piped + Invidious + Innertube Fallbacks for YouTube
   if (detected.platform === 'youtube' && detected.mediaId) {
-    const pipedResult = await tryPipedYouTube({
-      videoId: detected.mediaId,
-      selectedQuality,
-      isAudio,
-      container,
-      preferredFps,
-      mirrorOffset,
-    });
-    if (pipedResult) {
-      sendJson(res, 200, pipedResult);
-      return;
-    }
-
-    const invidiousResult = await tryInvidiousYouTube({
-      videoId: detected.mediaId,
-      selectedQuality,
-      isAudio,
-      container,
-      preferredFps,
-    });
-    if (invidiousResult) {
-      sendJson(res, 200, invidiousResult);
-      return;
-    }
-
-    const innertubeResult = await tryInnertubeFallback({
-      videoId: detected.mediaId,
-      selectedQuality,
-      isAudio,
-      container,
-      preferredFps,
-    });
-    if (innertubeResult) {
-      sendJson(res, 200, innertubeResult);
-      return;
-    }
-  }
-
-  // Secondary HTML extractors for Instagram & Pinterest
-  if (detected.platform === 'instagram') {
-    const igResult = await tryInstagramHtmlFallback(
-      detected.normalizedUrl,
-      detected.mediaId,
-      container
+    const videoId = detected.mediaId;
+    tasks.push(
+      resolveYouTubeViaVisitorDataAndInnertube({
+        videoId,
+        selectedQuality,
+        isAudio,
+        container,
+        preferredFps,
+      }),
+      ...INVIDIOUS_NODES.map((baseUrl) =>
+        queryInvidiousNode({
+          baseUrl,
+          videoId,
+          selectedQuality,
+          isAudio,
+          container,
+          preferredFps,
+        })
+      ),
+      ...PIPED_NODES.map((baseUrl) =>
+        queryPipedNode({
+          baseUrl,
+          videoId,
+          selectedQuality,
+          isAudio,
+          container,
+          preferredFps,
+        })
+      )
     );
-    if (igResult) {
-      sendJson(res, 200, igResult);
-      return;
-    }
+  } else if (detected.platform === 'pinterest') {
+    tasks.push(resolvePinterestHtml(detected.normalizedUrl, container));
+  } else if (detected.platform === 'x' && detected.mediaId) {
+    const tweetId = detected.mediaId;
+    tasks.push(
+      resolveXViaFxTwitter({ tweetId, selectedQuality, container }),
+      resolveXViaSyndication({ tweetId, selectedQuality, container })
+    );
+  } else if (detected.platform === 'instagram') {
+    tasks.push(resolveInstagramHtml(detected.normalizedUrl, detected.mediaId, container));
+  } else if (detected.platform === 'snapchat') {
+    tasks.push(resolveSnapchatHtml(detected.normalizedUrl, container));
   }
 
-  if (detected.platform === 'pinterest') {
-    const pinResult = await tryPinterestHtmlFallback(detected.normalizedUrl, container);
-    if (pinResult) {
-      sendJson(res, 200, pinResult);
-      return;
-    }
-  }
-
-  if (detected.platform === 'x' && detected.mediaId) {
-    const xResult = await tryXTwitterFallback({
-      tweetId: detected.mediaId,
-      selectedQuality,
-      container,
+  try {
+    const winner = await Promise.any(tasks);
+    sendJson(res, 200, winner);
+  } catch {
+    sendJson(res, 422, {
+      error: 'Unable to fetch video stream for this link. Please verify the post is public and try again.',
     });
-    if (xResult) {
-      sendJson(res, 200, xResult);
-      return;
-    }
   }
-
-  if (detected.platform === 'snapchat') {
-    const snapResult = await trySnapchatHtmlFallback(detected.normalizedUrl, container);
-    if (snapResult) {
-      sendJson(res, 200, snapResult);
-      return;
-    }
-  }
-
-  sendJson(res, 503, {
-    error: 'Server busy — tap Download again to switch mirror',
-  });
 }

@@ -18,6 +18,7 @@ import {
   fetchInstantMetadata,
   loadHistory,
   loadTheme,
+  prefetchMediaResolution,
   removeHistoryEntries,
   removeHistoryEntry,
   resolveStreamForQuality,
@@ -33,12 +34,12 @@ import {
   QualitySelection,
 } from './types/media';
 
-let splashAlreadyStarted = false;
+let splashShown = false;
 
 function canPlayStartupSplash(): boolean {
-  if (splashAlreadyStarted) return false;
+  if (splashShown) return false;
   try {
-    return !sessionStorage.getItem('redseal_splash_done');
+    return !sessionStorage.getItem('redseal_splash_v1');
   } catch {
     return true;
   }
@@ -70,18 +71,18 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   const handleSplashStart = useCallback(() => {
-    splashAlreadyStarted = true;
+    splashShown = true;
     try {
-      sessionStorage.setItem('redseal_splash_done', '1');
+      sessionStorage.setItem('redseal_splash_v1', '1');
     } catch {
       // Ignore storage access errors
     }
   }, []);
 
   const handleSplashComplete = useCallback(() => {
-    splashAlreadyStarted = true;
+    splashShown = true;
     try {
-      sessionStorage.setItem('redseal_splash_done', '1');
+      sessionStorage.setItem('redseal_splash_v1', '1');
     } catch {
       // Ignore storage access errors
     }
@@ -137,6 +138,8 @@ export default function App() {
         const meta = await fetchInstantMetadata(targetInput);
         setSheetMetadata(meta);
         setIsSheetOpen(true);
+        // Pre-resolve default stream in background as soon as the sheet slides up
+        prefetchMediaResolution(meta);
       } catch (err) {
         if (err instanceof OfflineFetchError) {
           setOfflineWarning(err.message);
@@ -223,7 +226,7 @@ export default function App() {
       setSheetError(
         err instanceof Error
           ? err.message
-          : 'Mirror busy — tap Download again to try the next server'
+          : 'Unable to fetch video stream for this link. Please check that the post is public and try again.'
       );
       setIsResolvingStream(false);
       return;
