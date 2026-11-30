@@ -34,7 +34,6 @@ export interface ActiveDownload {
   directStreamUrl?: string;
   directMp4Url?: string;
   downloadHref?: string;
-  bridgeUrl?: string;
   filename?: string;
   progress: number | null;
   downloadedMB: number;

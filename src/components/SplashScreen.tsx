@@ -36,6 +36,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onStart, onComplete 
   };
 
   useEffect(() => {
+    try {
+      sessionStorage.setItem('redseal_splash_done', '1');
+    } catch {
+      // Ignore storage access errors
+    }
     onStartRef.current?.();
 
     timersRef.current.fade = window.setTimeout(() => {

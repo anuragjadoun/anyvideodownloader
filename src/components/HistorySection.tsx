@@ -379,12 +379,12 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
                         </button>
                       ) : (
                         <a
-                          href={`https://cobalt.tools/?u=${encodeURIComponent(entry.sourceUrl)}`}
+                          href={entry.sourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          aria-label="Open download bridge"
-                          title="Open download bridge"
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 active:scale-95 transition-transform duration-150 ease-out"
+                          aria-label="Open source link"
+                          title="Open source link"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-transform duration-150 ease-out"
                         >
                           <ExternalLink className="w-4 h-4" />
                         </a>

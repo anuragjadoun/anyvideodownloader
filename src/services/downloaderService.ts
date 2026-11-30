@@ -411,18 +411,16 @@ export async function resolveStreamForQuality(params: {
   selection: QualitySelection;
   attempt: number;
 }): Promise<{
-  kind: 'direct' | 'bridge';
   streamUrl: string;
-  resolvedViaApi: boolean;
+  streamProxyAvailable: boolean;
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
   title?: string;
   thumbnailUrl?: string;
 }> {
   const resolved = await resolveMediaHybrid(params);
   return {
-    kind: resolved.kind,
     streamUrl: resolved.streamUrl,
-    resolvedViaApi: resolved.resolvedViaApi,
+    streamProxyAvailable: resolved.streamProxyAvailable,
     container: resolved.container,
     title: resolved.title,
     thumbnailUrl: resolved.thumbnailUrl,

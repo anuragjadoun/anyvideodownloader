@@ -18,7 +18,6 @@ import {
   fetchInstantMetadata,
   loadHistory,
   loadTheme,
-  openInExternalPlayer,
   removeHistoryEntries,
   removeHistoryEntry,
   resolveStreamForQuality,
@@ -34,12 +33,21 @@ import {
   QualitySelection,
 } from './types/media';
 
-let hasPlayedStartupSplash = false;
+let splashAlreadyStarted = false;
+
+function canPlayStartupSplash(): boolean {
+  if (splashAlreadyStarted) return false;
+  try {
+    return !sessionStorage.getItem('redseal_splash_done');
+  } catch {
+    return true;
+  }
+}
 
 export default function App() {
   const isOnline = useOnlineStatus();
 
-  const [showSplash, setShowSplash] = useState(() => !hasPlayedStartupSplash);
+  const [showSplash, setShowSplash] = useState<boolean>(canPlayStartupSplash);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [activeTab, setActiveTab] = useState<'download' | 'history'>('download');
@@ -62,11 +70,21 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   const handleSplashStart = useCallback(() => {
-    hasPlayedStartupSplash = true;
+    splashAlreadyStarted = true;
+    try {
+      sessionStorage.setItem('redseal_splash_done', '1');
+    } catch {
+      // Ignore storage access errors
+    }
   }, []);
 
   const handleSplashComplete = useCallback(() => {
-    hasPlayedStartupSplash = true;
+    splashAlreadyStarted = true;
+    try {
+      sessionStorage.setItem('redseal_splash_done', '1');
+    } catch {
+      // Ignore storage access errors
+    }
     setShowSplash(false);
   }, []);
 
@@ -186,11 +204,30 @@ export default function App() {
     setSheetError(null);
     setIsResolvingStream(true);
 
-    const resolved = await resolveStreamForQuality({
-      metadata,
-      selection,
-      attempt: mirrorAttempt,
-    });
+    let resolved: {
+      streamUrl: string;
+      streamProxyAvailable: boolean;
+      container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+      title?: string;
+      thumbnailUrl?: string;
+    };
+
+    try {
+      resolved = await resolveStreamForQuality({
+        metadata,
+        selection,
+        attempt: mirrorAttempt,
+      });
+    } catch (err) {
+      setMirrorAttempt((prev) => prev + 1);
+      setSheetError(
+        err instanceof Error
+          ? err.message
+          : 'Mirror busy — tap Download again to try the next server'
+      );
+      setIsResolvingStream(false);
+      return;
+    }
 
     setMirrorAttempt((prev) => prev + 1);
     setIsResolvingStream(false);
@@ -201,54 +238,12 @@ export default function App() {
     const cleanFilename = buildCleanMediaFilename(finalTitle, resolved.container);
     const downloadId = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    if (resolved.kind === 'direct') {
-      const directMp4Url = resolved.streamUrl;
-      const downloadHref = resolved.resolvedViaApi
-        ? buildStreamProxyUrl(directMp4Url, cleanFilename)
-        : directMp4Url;
+    const directMp4Url = resolved.streamUrl;
+    const downloadHref = resolved.streamProxyAvailable
+      ? buildStreamProxyUrl(directMp4Url, cleanFilename)
+      : directMp4Url;
 
-      triggerDirectMediaDownload(downloadHref, cleanFilename);
-
-      setActiveDownloads((prev) => [
-        {
-          id: downloadId,
-          title: finalTitle,
-          thumbnailUrl: finalThumb,
-          platform: metadata.platform,
-          qualityLabel: selection.qualityLabel,
-          sourceUrl: metadata.url,
-          directStreamUrl: directMp4Url,
-          directMp4Url,
-          downloadHref,
-          filename: cleanFilename,
-          progress: 100,
-          downloadedMB: 0,
-          totalMB: null,
-          status: 'completed',
-          statusText: `Ready (${resolved.container})`,
-        },
-        ...prev,
-      ]);
-
-      const entry: HistoryEntry = {
-        id: downloadId,
-        title: finalTitle,
-        author: metadata.author,
-        thumbnailUrl: finalThumb,
-        platform: metadata.platform,
-        qualityLabel: selection.qualityLabel,
-        dateISO: new Date().toISOString(),
-        sourceUrl: metadata.url,
-        directStreamUrl: directMp4Url,
-        directMp4Url,
-        isFavorite: false,
-      };
-      setHistory(addHistoryEntry(entry));
-      return;
-    }
-
-    // Seamless direct download bridge fallback (zero dead-end errors)
-    openInExternalPlayer(resolved.streamUrl);
+    triggerDirectMediaDownload(downloadHref, cleanFilename);
 
     setActiveDownloads((prev) => [
       {
@@ -258,13 +253,15 @@ export default function App() {
         platform: metadata.platform,
         qualityLabel: selection.qualityLabel,
         sourceUrl: metadata.url,
-        bridgeUrl: resolved.streamUrl,
+        directStreamUrl: directMp4Url,
+        directMp4Url,
+        downloadHref,
         filename: cleanFilename,
         progress: 100,
         downloadedMB: 0,
         totalMB: null,
         status: 'completed',
-        statusText: 'Opened download bridge',
+        statusText: `Saved (${resolved.container})`,
       },
       ...prev,
     ]);
@@ -278,6 +275,8 @@ export default function App() {
       qualityLabel: selection.qualityLabel,
       dateISO: new Date().toISOString(),
       sourceUrl: metadata.url,
+      directStreamUrl: directMp4Url,
+      directMp4Url,
       isFavorite: false,
     };
     setHistory(addHistoryEntry(entry));
