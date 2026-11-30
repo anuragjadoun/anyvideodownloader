@@ -399,19 +399,30 @@ export function openInExternalPlayer(directStreamUrl: string): void {
   window.open(directStreamUrl, '_blank', 'noopener,noreferrer');
 }
 
+export function buildStreamProxyUrl(
+  directStreamUrl: string,
+  cleanFilename: string
+): string {
+  return `/api/stream?url=${encodeURIComponent(directStreamUrl)}&filename=${encodeURIComponent(cleanFilename)}`;
+}
+
 export async function resolveStreamForQuality(params: {
   metadata: MediaMetadata;
   selection: QualitySelection;
   attempt: number;
 }): Promise<{
+  kind: 'direct' | 'bridge';
   streamUrl: string;
+  resolvedViaApi: boolean;
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
   title?: string;
   thumbnailUrl?: string;
 }> {
   const resolved = await resolveMediaHybrid(params);
   return {
+    kind: resolved.kind,
     streamUrl: resolved.streamUrl,
+    resolvedViaApi: resolved.resolvedViaApi,
     container: resolved.container,
     title: resolved.title,
     thumbnailUrl: resolved.thumbnailUrl,

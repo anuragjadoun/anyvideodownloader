@@ -54,6 +54,9 @@ function isAllowedMediaHost(hostname: string): boolean {
     '.kavin.rocks',
     '.tokhmi.xyz',
     '.piped.video',
+    '.nadeko.net',
+    '.private.coffee',
+    '.adminforge.de',
   ];
 
   return allowedSuffixes.some((suffix) => lower === suffix.slice(1) || lower.endsWith(suffix));
@@ -157,7 +160,16 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
       return;
     }
 
-    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    const rawType = upstream.headers.get('content-type');
+    const inferredType = filename.toLowerCase().endsWith('.m4a')
+      ? 'audio/mp4'
+      : filename.toLowerCase().endsWith('.mp3')
+        ? 'audio/mpeg'
+        : filename.toLowerCase().endsWith('.webm')
+          ? 'video/webm'
+          : 'video/mp4';
+    const contentType =
+      rawType && rawType !== 'application/octet-stream' ? rawType : inferredType;
     const contentLength = upstream.headers.get('content-length');
 
     res.statusCode = 200;

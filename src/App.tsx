@@ -11,12 +11,14 @@ import {
   OfflineFetchError,
   addHistoryEntry,
   buildCleanMediaFilename,
+  buildStreamProxyUrl,
   clearHistoryEntries,
   extractFirstValidUrl,
   extractShareParams,
   fetchInstantMetadata,
   loadHistory,
   loadTheme,
+  openInExternalPlayer,
   removeHistoryEntries,
   removeHistoryEntry,
   resolveStreamForQuality,
@@ -184,30 +186,13 @@ export default function App() {
     setSheetError(null);
     setIsResolvingStream(true);
 
-    let resolved: {
-      streamUrl: string;
-      container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
-      title?: string;
-      thumbnailUrl?: string;
-    };
+    const resolved = await resolveStreamForQuality({
+      metadata,
+      selection,
+      attempt: mirrorAttempt,
+    });
 
-    try {
-      resolved = await resolveStreamForQuality({
-        metadata,
-        selection,
-        attempt: mirrorAttempt,
-      });
-    } catch (err) {
-      setMirrorAttempt((prev) => prev + 1);
-      setSheetError(
-        err instanceof Error
-          ? err.message
-          : 'Could not resolve direct media stream — tap Download again to retry'
-      );
-      setIsResolvingStream(false);
-      return;
-    }
-
+    setMirrorAttempt((prev) => prev + 1);
     setIsResolvingStream(false);
     setIsSheetOpen(false);
 
@@ -216,10 +201,55 @@ export default function App() {
     const cleanFilename = buildCleanMediaFilename(finalTitle, resolved.container);
     const downloadId = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    // 1. Trigger direct browser file download (no blob: URLs)
-    triggerDirectMediaDownload(resolved.streamUrl, cleanFilename);
+    if (resolved.kind === 'direct') {
+      const directMp4Url = resolved.streamUrl;
+      const downloadHref = resolved.resolvedViaApi
+        ? buildStreamProxyUrl(directMp4Url, cleanFilename)
+        : directMp4Url;
 
-    // 2. Show completed download card with native "Open with Photos / Player" action
+      triggerDirectMediaDownload(downloadHref, cleanFilename);
+
+      setActiveDownloads((prev) => [
+        {
+          id: downloadId,
+          title: finalTitle,
+          thumbnailUrl: finalThumb,
+          platform: metadata.platform,
+          qualityLabel: selection.qualityLabel,
+          sourceUrl: metadata.url,
+          directStreamUrl: directMp4Url,
+          directMp4Url,
+          downloadHref,
+          filename: cleanFilename,
+          progress: 100,
+          downloadedMB: 0,
+          totalMB: null,
+          status: 'completed',
+          statusText: `Ready (${resolved.container})`,
+        },
+        ...prev,
+      ]);
+
+      const entry: HistoryEntry = {
+        id: downloadId,
+        title: finalTitle,
+        author: metadata.author,
+        thumbnailUrl: finalThumb,
+        platform: metadata.platform,
+        qualityLabel: selection.qualityLabel,
+        dateISO: new Date().toISOString(),
+        sourceUrl: metadata.url,
+        directStreamUrl: directMp4Url,
+        directMp4Url,
+        isFavorite: false,
+      };
+      setHistory(addHistoryEntry(entry));
+      return;
+    }
+
+    // Seamless direct download bridge fallback (zero dead-end errors)
+    openInExternalPlayer(resolved.streamUrl);
+
     setActiveDownloads((prev) => [
       {
         id: downloadId,
@@ -228,18 +258,17 @@ export default function App() {
         platform: metadata.platform,
         qualityLabel: selection.qualityLabel,
         sourceUrl: metadata.url,
-        directStreamUrl: resolved.streamUrl,
+        bridgeUrl: resolved.streamUrl,
         filename: cleanFilename,
         progress: 100,
         downloadedMB: 0,
         totalMB: null,
         status: 'completed',
-        statusText: `Ready (${resolved.container})`,
+        statusText: 'Opened download bridge',
       },
       ...prev,
     ]);
 
-    // 3. Save resolved directStreamUrl to localStorage History
     const entry: HistoryEntry = {
       id: downloadId,
       title: finalTitle,
@@ -249,7 +278,6 @@ export default function App() {
       qualityLabel: selection.qualityLabel,
       dateISO: new Date().toISOString(),
       sourceUrl: metadata.url,
-      directStreamUrl: resolved.streamUrl,
       isFavorite: false,
     };
     setHistory(addHistoryEntry(entry));
@@ -316,7 +344,7 @@ export default function App() {
                 void handleSmartShare({
                   id: item.id,
                   title: item.title,
-                  url: item.directStreamUrl || item.sourceUrl,
+                  url: item.directMp4Url || item.directStreamUrl || item.sourceUrl,
                 })
               }
             />
@@ -329,7 +357,7 @@ export default function App() {
                 void handleSmartShare({
                   id: entry.id,
                   title: entry.title,
-                  url: entry.directStreamUrl || entry.sourceUrl,
+                  url: entry.directMp4Url || entry.directStreamUrl || entry.sourceUrl,
                 })
               }
               onRemoveEntry={(id) => setHistory(removeHistoryEntry(id))}

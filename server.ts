@@ -26,8 +26,27 @@ async function startServer(): Promise<void> {
   if (isDevMode) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (result?.code) {
+          const patched = result.code.replace(
+            /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+            'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });'
+          );
+          res
+            .status(200)
+            .setHeader('Content-Type', 'application/javascript; charset=utf-8')
+            .send(patched);
+          return;
+        }
+      } catch {
+        // Fall through to vite.middlewares
+      }
+      next();
     });
     app.use(vite.middlewares);
   } else {

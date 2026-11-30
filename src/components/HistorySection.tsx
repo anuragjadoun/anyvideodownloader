@@ -360,16 +360,35 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
                         <Share2 className="w-4 h-4" />
                       </button>
 
-                      <a
-                        href={entry.directStreamUrl || entry.sourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label="Open with Photos or Player"
-                        title="Open with Photos / Player"
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 active:scale-95 transition-transform duration-150 ease-out"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
+                      {entry.directMp4Url || entry.directStreamUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            window.open(
+                              (entry.directMp4Url || entry.directStreamUrl)!,
+                              '_blank',
+                              'noopener,noreferrer'
+                            )
+                          }
+                          aria-label="Open with Photos or Player"
+                          title="Open with Photos / Player"
+                          className="min-h-[36px] px-2.5 flex items-center justify-center gap-1 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-950/80 active:scale-95 transition-transform duration-150 ease-out cursor-pointer whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Photos / Player</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={`https://cobalt.tools/?u=${encodeURIComponent(entry.sourceUrl)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label="Open download bridge"
+                          title="Open download bridge"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 active:scale-95 transition-transform duration-150 ease-out"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      )}
 
                       <button
                         type="button"

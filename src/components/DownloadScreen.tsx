@@ -306,11 +306,13 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                       </span>
                     </div>
 
-                    {item.status === 'completed' && item.directStreamUrl && (
+                    {item.status === 'completed' && (item.directMp4Url || item.directStreamUrl) && (
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => openInExternalPlayer(item.directStreamUrl!)}
+                          onClick={() =>
+                            openInExternalPlayer((item.directMp4Url || item.directStreamUrl)!)
+                          }
                           className="min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-transform duration-150 ease-out cursor-pointer"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -318,7 +320,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                         </button>
 
                         <a
-                          href={item.directStreamUrl}
+                          href={item.downloadHref || item.directMp4Url || item.directStreamUrl}
                           download={item.filename || 'redseal-media.mp4'}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -329,6 +331,22 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                         </a>
                       </div>
                     )}
+
+                    {item.status === 'completed' &&
+                      !item.directMp4Url &&
+                      !item.directStreamUrl &&
+                      item.bridgeUrl && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openInExternalPlayer(item.bridgeUrl!)}
+                            className="min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-transform duration-150 ease-out cursor-pointer"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Open Download Bridge</span>
+                          </button>
+                        </div>
+                      )}
 
                     {item.errorMessage && (
                       <p className="mt-1 text-xs text-red-600 dark:text-red-400">

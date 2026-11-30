@@ -1,8 +1,10 @@
 import { MediaMetadata, PlatformType, QualitySelection } from '../types/media';
 
 export interface ResolvedMediaResult {
+  kind: 'direct' | 'bridge';
   platform: PlatformType;
   streamUrl: string;
+  resolvedViaApi: boolean;
   container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
   title?: string;
   thumbnailUrl?: string;
@@ -222,8 +224,10 @@ async function queryPipedStream(
     }
 
     return {
+      kind: 'direct',
       platform: 'youtube',
       streamUrl: preferred.url,
+      resolvedViaApi: false,
       container: selection.container === 'MP3' ? 'M4A' : selection.container,
       title: data.title,
       thumbnailUrl: data.thumbnailUrl,
@@ -268,8 +272,10 @@ async function queryPipedStream(
   }
 
   return {
+    kind: 'direct',
     platform: 'youtube',
     streamUrl: best.url,
+    resolvedViaApi: false,
     container: selection.container,
     title: data.title,
     thumbnailUrl: data.thumbnailUrl,
@@ -326,8 +332,10 @@ async function queryInvidiousStream(
     }
 
     return {
+      kind: 'direct',
       platform: 'youtube',
       streamUrl: chosen.url,
+      resolvedViaApi: false,
       container: selection.container === 'MP3' ? 'M4A' : selection.container,
       title: data.title,
       thumbnailUrl: bestThumb,
@@ -380,8 +388,10 @@ async function queryInvidiousStream(
   }
 
   return {
+    kind: 'direct',
     platform: 'youtube',
     streamUrl: best.url,
+    resolvedViaApi: false,
     container: selection.container,
     title: data.title,
     thumbnailUrl: bestThumb,
@@ -464,8 +474,10 @@ async function resolvePinterestClientSide(
     extractMetaTag(html, 'og:image') || extractMetaTag(html, 'twitter:image') || undefined;
 
   return {
+    kind: 'direct',
     platform: 'pinterest',
     streamUrl,
+    resolvedViaApi: false,
     container,
     title: cleanTitle,
     thumbnailUrl,
@@ -568,8 +580,10 @@ async function resolveXClientSide(
       if (chosen) {
         const cleanText = data.tweet?.text?.replace(/https?:\/\/t\.co\/\S+/gi, '').trim();
         return {
+          kind: 'direct',
           platform: 'x',
           streamUrl: chosen.url,
+          resolvedViaApi: false,
           container: selection.container,
           title: cleanText || `X Video (${tweetId})`,
           thumbnailUrl,
@@ -609,8 +623,10 @@ async function resolveInstagramClientSide(
 
     if (isDirectHttpsMediaUrl(ogVideo)) {
       return {
+        kind: 'direct',
         platform: 'instagram',
         streamUrl: ogVideo,
+        resolvedViaApi: false,
         container,
         title: extractMetaTag(html, 'og:title') || undefined,
         thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
@@ -623,8 +639,10 @@ async function resolveInstagramClientSide(
       const cleaned = decodeHtmlEntities(videoJsonMatch[1]);
       if (isDirectHttpsMediaUrl(cleaned)) {
         return {
+          kind: 'direct',
           platform: 'instagram',
           streamUrl: cleaned,
+          resolvedViaApi: false,
           container,
           title: extractMetaTag(html, 'og:title') || undefined,
           thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
@@ -679,8 +697,10 @@ async function resolveSnapchatClientSide(
   if (!streamUrl) return null;
 
   return {
+    kind: 'direct',
     platform: 'snapchat',
     streamUrl,
+    resolvedViaApi: false,
     container,
     title: extractMetaTag(html, 'og:title') || undefined,
     thumbnailUrl: extractMetaTag(html, 'og:image') || undefined,
@@ -705,6 +725,8 @@ async function tryApiResolveBonus(params: {
         },
         body: JSON.stringify({
           url: metadata.url,
+          quality: selection.videoQuality,
+          isAudio: selection.downloadMode === 'audio',
           videoQuality: selection.videoQuality,
           downloadMode: selection.downloadMode,
           container: selection.container,
@@ -726,8 +748,10 @@ async function tryApiResolveBonus(params: {
 
     if (isDirectHttpsMediaUrl(data.streamUrl)) {
       return {
+        kind: 'direct',
         platform: metadata.platform,
         streamUrl: data.streamUrl,
+        resolvedViaApi: true,
         container: data.container || selection.container,
         title: data.title,
         thumbnailUrl: data.thumbnailUrl,
@@ -747,7 +771,13 @@ export async function resolveMediaHybrid(params: {
 }): Promise<ResolvedMediaResult> {
   const { metadata, selection, attempt } = params;
 
-  // 1. Primary: Client-Side CORS-Compatible Resolution (works in AI Studio preview & mobile browsers)
+  // 1. First try /api/resolve (active when hosted on Vercel or Express server)
+  const apiResult = await tryApiResolveBonus({ metadata, selection, attempt });
+  if (apiResult) {
+    return apiResult;
+  }
+
+  // 2. Direct client-side CORS-compatible resolution (works in AI Studio preview & mobile browsers)
   let clientResult: ResolvedMediaResult | null = null;
 
   if (metadata.platform === 'youtube') {
@@ -777,11 +807,15 @@ export async function resolveMediaHybrid(params: {
     return clientResult;
   }
 
-  // 2. Bonus Fallback: /api/resolve (when hosted on Vercel or Node backend)
-  const apiResult = await tryApiResolveBonus({ metadata, selection, attempt });
-  if (apiResult) {
-    return apiResult;
-  }
-
-  throw new Error('Could not resolve direct media stream — tap Download again to retry');
+  // 3. Zero Dead-End Fallback: seamless Cobalt download bridge
+  return {
+    kind: 'bridge',
+    platform: metadata.platform,
+    streamUrl: `https://cobalt.tools/?u=${encodeURIComponent(metadata.url)}`,
+    resolvedViaApi: false,
+    container: selection.container,
+    title: metadata.title,
+    thumbnailUrl: metadata.thumbnailUrl,
+    mirror: 'cobalt-bridge',
+  };
 }

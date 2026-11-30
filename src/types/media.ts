@@ -32,6 +32,9 @@ export interface ActiveDownload {
   qualityLabel: string;
   sourceUrl: string;
   directStreamUrl?: string;
+  directMp4Url?: string;
+  downloadHref?: string;
+  bridgeUrl?: string;
   filename?: string;
   progress: number | null;
   downloadedMB: number;
@@ -51,5 +54,6 @@ export interface HistoryEntry {
   dateISO: string;
   sourceUrl: string;
   directStreamUrl?: string;
+  directMp4Url?: string;
   isFavorite?: boolean;
 }
