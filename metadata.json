@@ -1,0 +1,6 @@
+{
+  "name": "RedSeal — Offline Media Downloader",
+  "description": "A lightweight, offline-first, ad-free Material Design 3 media downloader and WhatsApp status saver.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
