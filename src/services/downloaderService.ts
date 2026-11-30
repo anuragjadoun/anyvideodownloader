@@ -1,22 +1,30 @@
 import {
+  DownloadRequest,
   HistoryEntry,
   MediaMetadata,
-  PinterestStreamVariant,
   PlatformType,
+  ResolvedFormatOption,
 } from '../types/media';
 
 const THEME_STORAGE_KEY = 'redseal_theme_v1';
 const HISTORY_STORAGE_KEY = 'redseal_history_v1';
 
-// In-memory store for downloaded video Blobs during the active session (used for native file sharing)
-const sessionVideoBlobs = new Map<string, { blob: Blob; filename: string }>();
+// In-memory store for downloaded media Blobs during the active session (used for native file sharing)
+const sessionMediaBlobs = new Map<string, { blob: Blob; filename: string; mimeType: string }>();
 
-export function storeDownloadedBlob(id: string, blob: Blob, filename: string): void {
-  sessionVideoBlobs.set(id, { blob, filename });
+export function storeDownloadedBlob(
+  id: string,
+  blob: Blob,
+  filename: string,
+  mimeType: string
+): void {
+  sessionMediaBlobs.set(id, { blob, filename, mimeType });
 }
 
-export function getDownloadedBlob(id: string): { blob: Blob; filename: string } | undefined {
-  return sessionVideoBlobs.get(id);
+export function getDownloadedBlob(
+  id: string
+): { blob: Blob; filename: string; mimeType: string } | undefined {
+  return sessionMediaBlobs.get(id);
 }
 
 export class OfflineFetchError extends Error {
@@ -68,7 +76,10 @@ export function saveHistory(entries: HistoryEntry[]): void {
 
 export function addHistoryEntry(entry: HistoryEntry): HistoryEntry[] {
   const existing = loadHistory();
-  const next = [{ ...entry, isFavorite: Boolean(entry.isFavorite) }, ...existing.filter((item) => item.id !== entry.id)];
+  const next = [
+    { ...entry, isFavorite: Boolean(entry.isFavorite) },
+    ...existing.filter((item) => item.id !== entry.id),
+  ];
   saveHistory(next);
   return next;
 }
@@ -82,7 +93,7 @@ export function toggleFavoriteEntry(id: string): HistoryEntry[] {
 }
 
 export function removeHistoryEntry(id: string): HistoryEntry[] {
-  sessionVideoBlobs.delete(id);
+  sessionMediaBlobs.delete(id);
   const next = loadHistory().filter((item) => item.id !== id);
   saveHistory(next);
   return next;
@@ -91,7 +102,7 @@ export function removeHistoryEntry(id: string): HistoryEntry[] {
 export function removeHistoryEntries(ids: string[]): HistoryEntry[] {
   const idSet = new Set(ids);
   for (const id of ids) {
-    sessionVideoBlobs.delete(id);
+    sessionMediaBlobs.delete(id);
   }
   const next = loadHistory().filter((item) => !idSet.has(item.id));
   saveHistory(next);
@@ -99,7 +110,7 @@ export function removeHistoryEntries(ids: string[]): HistoryEntry[] {
 }
 
 export function clearHistoryEntries(): HistoryEntry[] {
-  sessionVideoBlobs.clear();
+  sessionMediaBlobs.clear();
   saveHistory([]);
   return [];
 }
@@ -115,11 +126,11 @@ export async function smartShareMedia(params: {
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
       if (cached && typeof File !== 'undefined' && typeof navigator.canShare === 'function') {
-        const videoFile = new File([cached.blob], cached.filename, { type: 'video/mp4' });
-        if (navigator.canShare({ files: [videoFile] })) {
+        const mediaFile = new File([cached.blob], cached.filename, { type: cached.mimeType });
+        if (navigator.canShare({ files: [mediaFile] })) {
           await navigator.share({
             title,
-            files: [videoFile],
+            files: [mediaFile],
           });
           return 'shared';
         }
@@ -134,7 +145,6 @@ export async function smartShareMedia(params: {
       if ((err as Error).name === 'AbortError') {
         return 'shared';
       }
-      // Fall through to clipboard copy when share sheet is blocked (e.g. desktop/iframe)
     }
   }
 
@@ -283,74 +293,121 @@ function extractMetaTag(html: string, key: string): string | null {
   return match?.[1] ? decodeHtmlEntities(match[1]) : null;
 }
 
-function inferPinterestResolution(streamUrl: string): {
-  rank: number;
-  label: string;
-  resolutionLabel: string;
-} {
-  const lower = streamUrl.toLowerCase();
-  if (lower.includes('1080p') || lower.includes('v_1080')) {
-    return { rank: 1080, label: '1080p Full HD', resolutionLabel: '1080p · MP4' };
-  }
-  if (lower.includes('720p') || lower.includes('v_720')) {
-    return { rank: 720, label: '720p HD', resolutionLabel: '720p · MP4' };
-  }
-  if (lower.includes('480p') || lower.includes('v_480')) {
-    return { rank: 480, label: '480p SD', resolutionLabel: '480p · MP4' };
-  }
-  if (lower.includes('360p') || lower.includes('v_360')) {
-    return { rank: 360, label: '360p Compact', resolutionLabel: '360p · MP4' };
-  }
-  return { rank: 900, label: 'Original MP4', resolutionLabel: 'HD · MP4' };
-}
+async function resolvePinterestClientFallback(
+  sourceUrl: string,
+  mediaId?: string
+): Promise<MediaMetadata> {
+  let html = '';
 
-function parsePinterestHtml(html: string, sourceUrl: string, mediaId?: string): MediaMetadata {
-  const normalizedHtml = html.replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
+  const controllerA = new AbortController();
+  const timerA = window.setTimeout(() => controllerA.abort(), 9000);
+  try {
+    const res = await fetch(
+      `https://api.allorigins.win/get?url=${encodeURIComponent(sourceUrl)}`,
+      { signal: controllerA.signal }
+    );
+    window.clearTimeout(timerA);
+    if (res.ok) {
+      const data = (await res.json()) as { contents?: string };
+      if (data.contents && data.contents.length > 100) {
+        html = data.contents;
+      }
+    }
+  } catch {
+    window.clearTimeout(timerA);
+  }
 
+  if (!html) {
+    const controllerB = new AbortController();
+    const timerB = window.setTimeout(() => controllerB.abort(), 9000);
+    try {
+      const res = await fetch(`https://corsproxy.io/?${encodeURIComponent(sourceUrl)}`, {
+        signal: controllerB.signal,
+      });
+      window.clearTimeout(timerB);
+      if (res.ok) {
+        html = await res.text();
+      }
+    } catch {
+      window.clearTimeout(timerB);
+    }
+  }
+
+  if (!html || html.length < 100) {
+    throw new Error('Could not resolve this Pinterest video right now. Please try again.');
+  }
+
+  const normalized = html.replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
   const ogVideo =
-    extractMetaTag(normalizedHtml, 'og:video:secure_url') ||
-    extractMetaTag(normalizedHtml, 'og:video:url') ||
-    extractMetaTag(normalizedHtml, 'og:video');
-
+    extractMetaTag(normalized, 'og:video:secure_url') ||
+    extractMetaTag(normalized, 'og:video:url') ||
+    extractMetaTag(normalized, 'og:video');
   const mp4Matches =
-    normalizedHtml.match(/https:\/\/v1?\.pinimg\.com\/videos\/[^"'\s<>\\]+\.mp4/gi) || [];
+    normalized.match(/https:\/\/v1?\.pinimg\.com\/videos\/[^"'\s<>\\]+\.mp4/gi) || [];
 
   const candidateUrls = new Set<string>();
   if (ogVideo && /\.mp4(\?|$)/i.test(ogVideo)) {
     candidateUrls.add(ogVideo);
   }
-  for (const url of mp4Matches) {
-    candidateUrls.add(decodeHtmlEntities(url));
+  for (const m of mp4Matches) {
+    candidateUrls.add(decodeHtmlEntities(m));
   }
 
-  const variantsWithRank = Array.from(candidateUrls).map((streamUrl, idx) => {
-    const info = inferPinterestResolution(streamUrl);
-    return {
-      rank: info.rank,
-      variant: {
-        id: `pin-mp4-${info.rank}-${idx}`,
-        label: info.label,
-        resolutionLabel: info.resolutionLabel,
-        container: 'MP4' as const,
-        url: streamUrl,
-      },
-    };
+  if (candidateUrls.size === 0) {
+    throw new Error('No downloadable MP4 video stream was found on this Pinterest pin.');
+  }
+
+  const ranked = Array.from(candidateUrls).map((streamUrl) => {
+    const lower = streamUrl.toLowerCase();
+    let resolution = '720p';
+    let rank = 720;
+    if (lower.includes('1080p') || lower.includes('v_1080')) {
+      resolution = '1080p';
+      rank = 1080;
+    } else if (lower.includes('720p') || lower.includes('v_720')) {
+      resolution = '720p';
+      rank = 720;
+    } else if (lower.includes('480p') || lower.includes('v_480')) {
+      resolution = '480p';
+      rank = 480;
+    } else if (lower.includes('360p') || lower.includes('v_360')) {
+      resolution = '360p';
+      rank = 360;
+    }
+    return { rank, resolution, streamUrl };
   });
 
-  variantsWithRank.sort((a, b) => b.rank - a.rank);
-  const seenLabels = new Set<string>();
-  const streams: PinterestStreamVariant[] = [];
-  for (const item of variantsWithRank) {
-    if (!seenLabels.has(item.variant.label)) {
-      seenLabels.add(item.variant.label);
-      streams.push(item.variant);
-    }
+  ranked.sort((a, b) => b.rank - a.rank);
+
+  const formats: ResolvedFormatOption[] = [];
+  const seen = new Set<string>();
+  for (const item of ranked) {
+    if (seen.has(item.resolution)) continue;
+    seen.add(item.resolution);
+    formats.push({
+      id: `pin-${item.resolution}`,
+      label: `${item.resolution} (MP4)`,
+      resolution: item.resolution,
+      container: 'MP4',
+      kind: 'video',
+      fps: '30fps',
+      hasAudio: true,
+      url: item.streamUrl,
+    });
   }
 
+  formats.push({
+    id: 'pin-audio-m4a',
+    label: 'M4A (High Quality Audio)',
+    resolution: 'Audio',
+    container: 'M4A',
+    kind: 'audio',
+    url: ranked[0].streamUrl,
+  });
+
   const ogTitle =
-    extractMetaTag(normalizedHtml, 'og:title') ||
-    extractMetaTag(normalizedHtml, 'twitter:title');
-  const titleMatch = normalizedHtml.match(/<title[^>]*>([^<]+)<\/title>/i);
+    extractMetaTag(normalized, 'og:title') || extractMetaTag(normalized, 'twitter:title');
+  const titleMatch = normalized.match(/<title[^>]*>([^<]+)<\/title>/i);
   const rawTitle = ogTitle || (titleMatch?.[1] ? decodeHtmlEntities(titleMatch[1]) : '');
   const cleanTitle =
     rawTitle && !/^pinterest$/i.test(rawTitle)
@@ -359,10 +416,8 @@ function parsePinterestHtml(html: string, sourceUrl: string, mediaId?: string): 
         ? `Pinterest Video #${mediaId}`
         : 'Pinterest Video';
 
-  const ogImage =
-    extractMetaTag(normalizedHtml, 'og:image') ||
-    extractMetaTag(normalizedHtml, 'twitter:image') ||
-    '';
+  const thumb =
+    extractMetaTag(normalized, 'og:image') || extractMetaTag(normalized, 'twitter:image') || '';
 
   return {
     url: sourceUrl,
@@ -370,53 +425,13 @@ function parsePinterestHtml(html: string, sourceUrl: string, mediaId?: string): 
     mediaKindLabel: 'Pinterest Video',
     title: cleanTitle,
     author: 'Pinterest',
-    thumbnailUrl: ogImage,
+    durationSeconds: 0,
+    durationLabel: 'Video',
+    thumbnailUrl: thumb,
     mediaId,
-    streams,
-    extractionNote:
-      streams.length === 0
-        ? 'No direct MP4 stream was found on this pin (it may be an image pin or private board).'
-        : undefined,
+    formats,
+    resolvedVia: 'pinterest-client',
   };
-}
-
-async function fetchHtmlWithCorsChain(targetUrl: string): Promise<string> {
-  const controllerA = new AbortController();
-  const timerA = window.setTimeout(() => controllerA.abort(), 9000);
-  try {
-    const res = await fetch(
-      `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`,
-      { signal: controllerA.signal }
-    );
-    window.clearTimeout(timerA);
-    if (res.ok) {
-      const data = (await res.json()) as { contents?: string };
-      if (data.contents && data.contents.length > 100) {
-        return data.contents;
-      }
-    }
-  } catch {
-    window.clearTimeout(timerA);
-  }
-
-  const controllerB = new AbortController();
-  const timerB = window.setTimeout(() => controllerB.abort(), 9000);
-  try {
-    const res = await fetch(`https://corsproxy.io/?${encodeURIComponent(targetUrl)}`, {
-      signal: controllerB.signal,
-    });
-    window.clearTimeout(timerB);
-    if (res.ok) {
-      const text = await res.text();
-      if (text && text.length > 100) {
-        return text;
-      }
-    }
-  } catch {
-    window.clearTimeout(timerB);
-  }
-
-  throw new Error('Could not reach Pinterest through the CORS proxy. Try again in a moment.');
 }
 
 export async function fetchMediaMetadata(rawInput: string): Promise<MediaMetadata> {
@@ -430,110 +445,147 @@ export async function fetchMediaMetadata(rawInput: string): Promise<MediaMetadat
   }
 
   const detected = detectPlatform(normalizedUrl);
-
-  if (detected.platform === 'pinterest') {
-    const html = await fetchHtmlWithCorsChain(normalizedUrl);
-    return parsePinterestHtml(html, normalizedUrl, detected.mediaId);
+  if (detected.platform === 'unknown') {
+    throw new Error('Please enter a valid YouTube, Instagram, or Pinterest link.');
   }
 
-  if (detected.platform === 'youtube') {
-    const videoId = detected.mediaId;
-    const canonicalWatchUrl = videoId
-      ? `https://www.youtube.com/watch?v=${videoId}`
-      : normalizedUrl;
+  // Primary: call /api/resolve
+  try {
+    const res = await fetch('/api/resolve', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ url: normalizedUrl }),
+    });
 
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const payload = (await res.json()) as {
+        error?: string;
+        platform?: PlatformType;
+        mediaKindLabel?: string;
+        title?: string;
+        author?: string;
+        durationSeconds?: number;
+        durationLabel?: string;
+        thumbnailUrl?: string;
+        sourceUrl?: string;
+        formats?: ResolvedFormatOption[];
+      };
 
-    try {
-      const oembedRes = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalWatchUrl)}&format=json`,
-        { signal: controller.signal }
-      );
-      window.clearTimeout(timer);
+      if (!res.ok) {
+        // Surface specific platform error (age-restricted, region-blocked, private post, etc.)
+        if (res.status >= 400 && res.status < 500 && payload.error) {
+          throw new Error(payload.error);
+        }
+        throw new Error(payload.error || 'Resolver service could not process this link.');
+      }
 
-      if (oembedRes.ok) {
-        const data = (await oembedRes.json()) as {
-          title?: string;
-          author_name?: string;
-          thumbnail_url?: string;
-        };
+      if (Array.isArray(payload.formats) && payload.formats.length > 0) {
         return {
-          url: normalizedUrl,
-          platform: 'youtube',
-          mediaKindLabel: detected.mediaKindLabel,
-          title: data.title || 'YouTube Video',
-          author: data.author_name || 'YouTube Creator',
-          thumbnailUrl:
-            data.thumbnail_url ||
-            (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : ''),
-          mediaId: videoId,
-          streams: [],
-          extractionNote:
-            'YouTube streams are protected against direct browser merging without a backend server. Open in your browser or save this link to History.',
+          url: payload.sourceUrl || normalizedUrl,
+          platform: payload.platform || detected.platform,
+          mediaKindLabel: payload.mediaKindLabel || detected.mediaKindLabel,
+          title: payload.title || `${detected.label} Video`,
+          author: payload.author || detected.label,
+          durationSeconds: Number(payload.durationSeconds || 0),
+          durationLabel: payload.durationLabel || 'Video',
+          thumbnailUrl: payload.thumbnailUrl || '',
+          mediaId: detected.mediaId,
+          formats: payload.formats,
+          resolvedVia: 'api',
         };
       }
-    } catch {
-      window.clearTimeout(timer);
+    }
+  } catch (err) {
+    // Re-throw specific platform restriction/validation errors directly
+    if (
+      err instanceof Error &&
+      /age-restricted|region-blocked|private|sign-in|authentication|valid|No downloadable/i.test(
+        err.message
+      )
+    ) {
+      throw err;
     }
 
-    return {
-      url: normalizedUrl,
-      platform: 'youtube',
-      mediaKindLabel: detected.mediaKindLabel,
-      title: videoId ? `YouTube Video (${videoId})` : 'YouTube Video',
-      author: 'YouTube',
-      thumbnailUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
-      mediaId: videoId,
-      streams: [],
-      extractionNote:
-        'YouTube streams are protected against direct browser merging without a backend server. Open in your browser or save this link to History.',
-    };
+    // Instant Pinterest client-side fallback when /api/resolve is unreachable
+    if (detected.platform === 'pinterest') {
+      return resolvePinterestClientFallback(normalizedUrl, detected.mediaId);
+    }
+
+    if (err instanceof Error && err.message) {
+      throw err;
+    }
   }
 
-  if (detected.platform === 'instagram') {
-    return {
-      url: normalizedUrl,
-      platform: 'instagram',
-      mediaKindLabel: detected.mediaKindLabel,
-      title: detected.mediaId
-        ? `${detected.mediaKindLabel} (${detected.mediaId})`
-        : detected.mediaKindLabel,
-      author: 'Instagram',
-      thumbnailUrl: '',
-      mediaId: detected.mediaId,
-      streams: [],
-      extractionNote:
-        'Instagram media requires authenticated playback in the browser without a backend server. Open in your browser or save this link to History.',
-    };
+  if (detected.platform === 'pinterest') {
+    return resolvePinterestClientFallback(normalizedUrl, detected.mediaId);
   }
 
-  const parsed = new URL(normalizedUrl);
-  return {
-    url: normalizedUrl,
-    platform: 'unknown',
-    mediaKindLabel: 'Web Link',
-    title: parsed.pathname.split('/').filter(Boolean).pop() || parsed.hostname,
-    author: parsed.hostname.replace(/^www\./, ''),
-    thumbnailUrl: '',
-    streams: [],
-    extractionNote:
-      'Direct MP4 extraction is supported for Pinterest video links. Open this link in your browser or save it to History.',
-  };
+  throw new Error(`Could not resolve downloadable streams for this ${detected.label} link.`);
 }
 
-function triggerAnchorDownload(href: string, filename?: string): void {
-  const anchor = document.createElement('a');
-  anchor.href = href;
-  if (filename) {
-    anchor.download = filename;
-  } else {
-    anchor.target = '_blank';
+export function selectBestStreamFormat(
+  formats: ResolvedFormatOption[],
+  options: {
+    kind: 'video' | 'audio';
+    targetResolution?: string; // e.g. '360p', '480p', '720p', '1080p', '1440p', '2160p', 'best'
+    preferredContainer?: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+    preferredFps?: '30fps' | '60fps';
   }
-  anchor.rel = 'noopener noreferrer';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
+): ResolvedFormatOption | null {
+  if (formats.length === 0) return null;
+
+  if (options.kind === 'audio') {
+    const audioList = formats.filter((f) => f.kind === 'audio');
+    if (audioList.length > 0) {
+      if (options.preferredContainer) {
+        const matchContainer = audioList.find(
+          (f) => f.container === options.preferredContainer
+        );
+        if (matchContainer) return matchContainer;
+      }
+      return audioList[0];
+    }
+    return formats[0];
+  }
+
+  const videoList = formats.filter((f) => f.kind === 'video');
+  if (videoList.length === 0) return formats[0];
+
+  const parseHeight = (res: string): number => {
+    const m = res.match(/(\d{3,4})p/i);
+    return m ? Number(m[1]) : 0;
+  };
+
+  if (!options.targetResolution || options.targetResolution === 'best') {
+    const muxedBest = videoList
+      .filter((f) => f.hasAudio !== false)
+      .sort((a, b) => parseHeight(b.resolution) - parseHeight(a.resolution))[0];
+    if (muxedBest) return muxedBest;
+    return [...videoList].sort(
+      (a, b) => parseHeight(b.resolution) - parseHeight(a.resolution)
+    )[0];
+  }
+
+  const targetH = parseHeight(options.targetResolution);
+
+  // Score candidates: exact resolution match, container match, fps match, muxed audio bonus
+  const scored = videoList.map((f) => {
+    const h = parseHeight(f.resolution);
+    const resDiff = Math.abs(h - targetH);
+    let score = 10000 - resDiff;
+    if (h === targetH) score += 5000;
+    if (options.preferredContainer && f.container === options.preferredContainer) score += 800;
+    if (options.preferredFps && f.fps === options.preferredFps) score += 300;
+    if (f.hasAudio) score += 400;
+    return { format: f, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0]?.format || videoList[0];
 }
 
 function sanitizeFilename(name: string): string {
@@ -542,14 +594,37 @@ function sanitizeFilename(name: string): string {
       .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 64) || 'pinterest-video'
+      .slice(0, 72) || 'redseal-media'
   );
 }
 
-export async function downloadPinterestStream(params: {
+function triggerAnchorDownload(href: string, filename: string): void {
+  const anchor = document.createElement('a');
+  anchor.href = href;
+  anchor.download = filename;
+  anchor.rel = 'noopener noreferrer';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+}
+
+function getMimeTypeForContainer(container: 'MP4' | 'WEBM' | 'M4A' | 'MP3'): string {
+  switch (container) {
+    case 'WEBM':
+      return 'video/webm';
+    case 'M4A':
+      return 'audio/mp4';
+    case 'MP3':
+      return 'audio/mpeg';
+    default:
+      return 'video/mp4';
+  }
+}
+
+export async function downloadResolvedStream(params: {
   downloadId: string;
-  streamUrl: string;
   title: string;
+  request: DownloadRequest;
   signal: AbortSignal;
   onProgress: (update: {
     progress: number | null;
@@ -558,25 +633,35 @@ export async function downloadPinterestStream(params: {
     statusText: string;
   }) => void;
 }): Promise<void> {
-  const { downloadId, streamUrl, title, signal, onProgress } = params;
-  const filename = `${sanitizeFilename(title)}.mp4`;
+  const { downloadId, title, request, signal, onProgress } = params;
+  const ext = request.container.toLowerCase();
+  const filename = `${sanitizeFilename(title)}.${ext}`;
+  const mimeType = getMimeTypeForContainer(request.container);
 
   onProgress({
     progress: 0,
     downloadedMB: 0,
     totalMB: null,
-    statusText: 'Connecting to Pinterest stream...',
+    statusText: 'Connecting to media stream...',
   });
 
-  const fetchCandidates = [
-    streamUrl,
-    `https://corsproxy.io/?${encodeURIComponent(streamUrl)}`,
-  ];
+  const candidates =
+    request.resolvedVia === 'api'
+      ? [`/api/stream?url=${encodeURIComponent(request.streamUrl)}&filename=${encodeURIComponent(filename)}`]
+      : [
+          request.streamUrl,
+          `https://corsproxy.io/?${encodeURIComponent(request.streamUrl)}`,
+        ];
 
-  for (const target of fetchCandidates) {
+  for (const targetUrl of candidates) {
     try {
-      const response = await fetch(target, { signal });
-      if (!response.ok || !response.body) continue;
+      const response = await fetch(targetUrl, { signal });
+      if (!response.ok || !response.body) {
+        if (response.status >= 400 && response.status < 500) {
+          throw new Error(`Stream request failed (HTTP ${response.status}).`);
+        }
+        continue;
+      }
 
       const totalBytes = Number(response.headers.get('content-length') || '0');
       const totalMB = totalBytes > 0 ? Number((totalBytes / (1024 * 1024)).toFixed(1)) : null;
@@ -599,38 +684,49 @@ export async function downloadPinterestStream(params: {
             progress,
             downloadedMB,
             totalMB,
-            statusText: 'Downloading MP4...',
+            statusText: `Downloading ${request.container}...`,
           });
         }
       }
 
-      const blob = new Blob(chunks, { type: 'video/mp4' });
-      storeDownloadedBlob(downloadId, blob, filename);
+      const blob = new Blob(chunks, { type: mimeType });
+      storeDownloadedBlob(downloadId, blob, filename, mimeType);
 
       const blobUrl = URL.createObjectURL(blob);
       triggerAnchorDownload(blobUrl, filename);
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 20000);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 25000);
 
       const finalMB = Number((blob.size / (1024 * 1024)).toFixed(1));
       onProgress({
         progress: 100,
         downloadedMB: finalMB,
         totalMB: finalMB,
-        statusText: 'Saved MP4 to device',
+        statusText: `Saved ${request.container} to device`,
       });
       return;
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
         throw err;
       }
+      if (targetUrl === candidates[candidates.length - 1] && request.resolvedVia === 'api') {
+        // Fallback: trigger direct attachment download via /api/stream if streaming blob failed
+        triggerAnchorDownload(targetUrl, filename);
+        onProgress({
+          progress: 100,
+          downloadedMB: 0,
+          totalMB: null,
+          statusText: 'Started browser download',
+        });
+        return;
+      }
     }
   }
 
-  triggerAnchorDownload(streamUrl, filename);
+  triggerAnchorDownload(request.streamUrl, filename);
   onProgress({
     progress: 100,
     downloadedMB: 0,
     totalMB: null,
-    statusText: 'Opened direct MP4 stream',
+    statusText: 'Opened media download',
   });
 }

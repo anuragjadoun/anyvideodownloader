@@ -12,7 +12,7 @@ import {
   OfflineFetchError,
   addHistoryEntry,
   clearHistoryEntries,
-  downloadPinterestStream,
+  downloadResolvedStream,
   extractFirstValidUrl,
   extractShareParams,
   fetchMediaMetadata,
@@ -26,9 +26,9 @@ import {
 } from './services/downloaderService';
 import {
   ActiveDownload,
+  DownloadRequest,
   HistoryEntry,
   MediaMetadata,
-  PinterestStreamVariant,
 } from './types/media';
 
 export default function App() {
@@ -85,7 +85,7 @@ export default function App() {
       setClipboardHint(null);
 
       if (!targetInput) {
-        setErrorMessage('Paste or type a Pinterest, YouTube, or Instagram URL first.');
+        setErrorMessage('Paste or type a YouTube, Instagram, or Pinterest URL first.');
         return;
       }
 
@@ -106,7 +106,7 @@ export default function App() {
           setOfflineWarning(err.message);
         } else {
           setErrorMessage(
-            err instanceof Error ? err.message : 'Unable to read this media link.'
+            err instanceof Error ? err.message : 'Unable to resolve this media link.'
           );
         }
       } finally {
@@ -162,13 +162,10 @@ export default function App() {
     setClipboardHint(null);
   };
 
-  const handleDownloadPinterest = async (
-    metadata: MediaMetadata,
-    variant: PinterestStreamVariant
-  ) => {
+  const handleStartDownload = async (metadata: MediaMetadata, request: DownloadRequest) => {
     setIsSheetOpen(false);
 
-    const downloadId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const downloadId = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const controller = new AbortController();
     abortControllersRef.current.set(downloadId, controller);
 
@@ -178,9 +175,9 @@ export default function App() {
         title: metadata.title,
         thumbnailUrl: metadata.thumbnailUrl,
         platform: metadata.platform,
-        qualityLabel: variant.resolutionLabel,
+        qualityLabel: request.qualityLabel,
         sourceUrl: metadata.url,
-        directStreamUrl: variant.url,
+        directStreamUrl: request.streamUrl,
         progress: 0,
         downloadedMB: 0,
         totalMB: null,
@@ -191,10 +188,10 @@ export default function App() {
     ]);
 
     try {
-      await downloadPinterestStream({
+      await downloadResolvedStream({
         downloadId,
-        streamUrl: variant.url,
         title: metadata.title,
+        request,
         signal: controller.signal,
         onProgress: (update) => {
           setActiveDownloads((prev) =>
@@ -220,10 +217,10 @@ export default function App() {
         author: metadata.author,
         thumbnailUrl: metadata.thumbnailUrl,
         platform: metadata.platform,
-        qualityLabel: variant.resolutionLabel,
+        qualityLabel: request.qualityLabel,
         dateISO: new Date().toISOString(),
         sourceUrl: metadata.url,
-        directStreamUrl: variant.url,
+        directStreamUrl: request.streamUrl,
         isFavorite: false,
       };
       setHistory(addHistoryEntry(entry));
@@ -239,7 +236,7 @@ export default function App() {
                   status: 'error',
                   statusText: 'Download failed',
                   errorMessage:
-                    err instanceof Error ? err.message : 'Unable to download MP4 stream.',
+                    err instanceof Error ? err.message : 'Unable to download media stream.',
                 }
               : item
           )
@@ -248,21 +245,6 @@ export default function App() {
     } finally {
       abortControllersRef.current.delete(downloadId);
     }
-  };
-
-  const handleSaveLinkToHistory = (metadata: MediaMetadata, qualityLabel: string) => {
-    const entry: HistoryEntry = {
-      id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: metadata.title,
-      author: metadata.author,
-      thumbnailUrl: metadata.thumbnailUrl,
-      platform: metadata.platform,
-      qualityLabel,
-      dateISO: new Date().toISOString(),
-      sourceUrl: metadata.url,
-      isFavorite: false,
-    };
-    setHistory(addHistoryEntry(entry));
   };
 
   const handleSmartShare = async (params: { id: string; title: string; url: string }) => {
@@ -357,7 +339,6 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Subtle Share Fallback Toast */}
       {toastMessage && (
         <div
           role="status"
@@ -378,8 +359,7 @@ export default function App() {
         isOpen={isSheetOpen}
         metadata={sheetMetadata}
         onClose={() => setIsSheetOpen(false)}
-        onDownloadPinterest={(meta, variant) => void handleDownloadPinterest(meta, variant)}
-        onSaveLinkToHistory={handleSaveLinkToHistory}
+        onStartDownload={(meta, req) => void handleStartDownload(meta, req)}
       />
     </div>
   );

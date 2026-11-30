@@ -1,10 +1,14 @@
 export type PlatformType = 'youtube' | 'instagram' | 'pinterest' | 'unknown';
 
-export interface PinterestStreamVariant {
+export interface ResolvedFormatOption {
   id: string;
   label: string;
-  resolutionLabel: string;
-  container: 'MP4';
+  resolution: string;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+  kind: 'video' | 'audio';
+  fps?: '30fps' | '60fps';
+  hasAudio?: boolean;
+  bitrateLabel?: string;
   url: string;
 }
 
@@ -14,12 +18,19 @@ export interface MediaMetadata {
   mediaKindLabel: string;
   title: string;
   author: string;
+  durationSeconds: number;
+  durationLabel: string;
   thumbnailUrl: string;
   mediaId?: string;
-  /** Real direct MP4 stream variants resolved client-side (e.g. for Pinterest) */
-  streams: PinterestStreamVariant[];
-  /** Honest reason when direct browser stream extraction is unavailable */
-  extractionNote?: string;
+  formats: ResolvedFormatOption[];
+  resolvedVia: 'api' | 'pinterest-client';
+}
+
+export interface DownloadRequest {
+  qualityLabel: string;
+  container: 'MP4' | 'WEBM' | 'M4A' | 'MP3';
+  streamUrl: string;
+  resolvedVia: 'api' | 'pinterest-client';
 }
 
 export interface ActiveDownload {
@@ -30,7 +41,7 @@ export interface ActiveDownload {
   qualityLabel: string;
   sourceUrl: string;
   directStreamUrl?: string;
-  progress: number | null; // null when server doesn't send Content-Length
+  progress: number | null;
   downloadedMB: number;
   totalMB: number | null;
   status: 'downloading' | 'completed' | 'error';

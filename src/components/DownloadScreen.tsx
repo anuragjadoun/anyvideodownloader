@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Loader2,
+  RotateCcw,
   Share2,
   WifiOff,
   X,
@@ -62,7 +63,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
             Save media cleanly
           </h1>
           <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-            Paste a Pinterest video link for direct MP4 extraction, or fetch YouTube and Instagram details.
+            Paste a link from YouTube, Shorts, Instagram Reels, or Pinterest to choose quality and download.
           </p>
         </div>
 
@@ -74,7 +75,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                 inputMode="url"
                 value={urlInput}
                 onChange={(e) => onUrlChange(e.target.value)}
-                placeholder="Paste Pinterest, YouTube, or Instagram URL"
+                placeholder="Paste YouTube, Instagram, or Pinterest URL"
                 aria-label="Media URL"
                 className="w-full min-h-[52px] pl-4 pr-11 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-[#121212] text-sm sm:text-base text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:bg-white dark:focus:bg-[#121212]"
               />
@@ -135,11 +136,6 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
             ) : (
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-500 dark:text-zinc-400">
                 <span className="inline-flex items-center gap-1">
-                  <PlatformIcon platform="pinterest" className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                  Pinterest MP4
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
                   <PlatformIcon platform="youtube" className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
                   YouTube & Shorts
                 </span>
@@ -147,6 +143,11 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                 <span className="inline-flex items-center gap-1">
                   <PlatformIcon platform="instagram" className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                   Instagram Reels
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <PlatformIcon platform="pinterest" className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                  Pinterest
                 </span>
               </div>
             )}
@@ -165,10 +166,22 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
           {errorMessage && (
             <div
               role="alert"
-              className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs sm:text-sm font-medium text-red-800 dark:text-red-200"
+              className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs sm:text-sm font-medium text-red-800 dark:text-red-200"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
-              <span>{errorMessage}</span>
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                <span>{errorMessage}</span>
+              </div>
+              {hasUrl && (
+                <button
+                  type="button"
+                  onClick={onFetchAndOpenSheet}
+                  className="min-h-[34px] px-3 rounded-xl bg-white dark:bg-[#121212] border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1.5 shrink-0 active:scale-95 transition-transform duration-150 ease-out cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -216,7 +229,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => onShareDownload(item)}
-                          aria-label="Share downloaded video"
+                          aria-label="Share downloaded file"
                           title="Share"
                           className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400 active:scale-95 transition-transform duration-150 ease-out cursor-pointer"
                         >
