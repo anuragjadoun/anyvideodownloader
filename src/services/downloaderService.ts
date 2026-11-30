@@ -8,6 +8,17 @@ import {
 const THEME_STORAGE_KEY = 'redseal_theme_v1';
 const HISTORY_STORAGE_KEY = 'redseal_history_v1';
 
+// In-memory store for downloaded video Blobs during the active session (used for native file sharing)
+const sessionVideoBlobs = new Map<string, { blob: Blob; filename: string }>();
+
+export function storeDownloadedBlob(id: string, blob: Blob, filename: string): void {
+  sessionVideoBlobs.set(id, { blob, filename });
+}
+
+export function getDownloadedBlob(id: string): { blob: Blob; filename: string } | undefined {
+  return sessionVideoBlobs.get(id);
+}
+
 export class OfflineFetchError extends Error {
   constructor(message = 'You are offline — connect to fetch online links') {
     super(message);
@@ -36,7 +47,12 @@ export function loadHistory(): HistoryEntry[] {
     const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as HistoryEntry[]) : [];
+    return Array.isArray(parsed)
+      ? (parsed as HistoryEntry[]).map((item) => ({
+          ...item,
+          isFavorite: Boolean(item.isFavorite),
+        }))
+      : [];
   } catch {
     return [];
   }
@@ -52,20 +68,82 @@ export function saveHistory(entries: HistoryEntry[]): void {
 
 export function addHistoryEntry(entry: HistoryEntry): HistoryEntry[] {
   const existing = loadHistory();
-  const next = [entry, ...existing.filter((item) => item.id !== entry.id)];
+  const next = [{ ...entry, isFavorite: Boolean(entry.isFavorite) }, ...existing.filter((item) => item.id !== entry.id)];
+  saveHistory(next);
+  return next;
+}
+
+export function toggleFavoriteEntry(id: string): HistoryEntry[] {
+  const next = loadHistory().map((item) =>
+    item.id === id ? { ...item, isFavorite: !item.isFavorite } : item
+  );
   saveHistory(next);
   return next;
 }
 
 export function removeHistoryEntry(id: string): HistoryEntry[] {
+  sessionVideoBlobs.delete(id);
   const next = loadHistory().filter((item) => item.id !== id);
   saveHistory(next);
   return next;
 }
 
+export function removeHistoryEntries(ids: string[]): HistoryEntry[] {
+  const idSet = new Set(ids);
+  for (const id of ids) {
+    sessionVideoBlobs.delete(id);
+  }
+  const next = loadHistory().filter((item) => !idSet.has(item.id));
+  saveHistory(next);
+  return next;
+}
+
 export function clearHistoryEntries(): HistoryEntry[] {
+  sessionVideoBlobs.clear();
   saveHistory([]);
   return [];
+}
+
+export async function smartShareMedia(params: {
+  id: string;
+  title: string;
+  url: string;
+}): Promise<'shared' | 'copied' | 'failed'> {
+  const { id, title, url } = params;
+  const cached = getDownloadedBlob(id);
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      if (cached && typeof File !== 'undefined' && typeof navigator.canShare === 'function') {
+        const videoFile = new File([cached.blob], cached.filename, { type: 'video/mp4' });
+        if (navigator.canShare({ files: [videoFile] })) {
+          await navigator.share({
+            title,
+            files: [videoFile],
+          });
+          return 'shared';
+        }
+      }
+
+      await navigator.share({
+        title,
+        url,
+      });
+      return 'shared';
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') {
+        return 'shared';
+      }
+      // Fall through to clipboard copy when share sheet is blocked (e.g. desktop/iframe)
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(url);
+    return 'copied';
+  } catch {
+    return 'failed';
+  }
 }
 
 export function extractFirstValidUrl(input: string): string | null {
@@ -259,7 +337,6 @@ function parsePinterestHtml(html: string, sourceUrl: string, mediaId?: string): 
     };
   });
 
-  // Deduplicate by label keeping first occurrence, sorted highest quality first
   variantsWithRank.sort((a, b) => b.rank - a.rank);
   const seenLabels = new Set<string>();
   const streams: PinterestStreamVariant[] = [];
@@ -304,7 +381,6 @@ function parsePinterestHtml(html: string, sourceUrl: string, mediaId?: string): 
 }
 
 async function fetchHtmlWithCorsChain(targetUrl: string): Promise<string> {
-  // Primary: AllOrigins JSON wrapper
   const controllerA = new AbortController();
   const timerA = window.setTimeout(() => controllerA.abort(), 9000);
   try {
@@ -323,7 +399,6 @@ async function fetchHtmlWithCorsChain(targetUrl: string): Promise<string> {
     window.clearTimeout(timerA);
   }
 
-  // Fallback: corsproxy.io
   const controllerB = new AbortController();
   const timerB = window.setTimeout(() => controllerB.abort(), 9000);
   try {
@@ -472,6 +547,7 @@ function sanitizeFilename(name: string): string {
 }
 
 export async function downloadPinterestStream(params: {
+  downloadId: string;
   streamUrl: string;
   title: string;
   signal: AbortSignal;
@@ -482,7 +558,7 @@ export async function downloadPinterestStream(params: {
     statusText: string;
   }) => void;
 }): Promise<void> {
-  const { streamUrl, title, signal, onProgress } = params;
+  const { downloadId, streamUrl, title, signal, onProgress } = params;
   const filename = `${sanitizeFilename(title)}.mp4`;
 
   onProgress({
@@ -492,7 +568,6 @@ export async function downloadPinterestStream(params: {
     statusText: 'Connecting to Pinterest stream...',
   });
 
-  // Try direct fetch first, then CORS proxy fallback if CDN blocks cross-origin blob fetch
   const fetchCandidates = [
     streamUrl,
     `https://corsproxy.io/?${encodeURIComponent(streamUrl)}`,
@@ -530,6 +605,8 @@ export async function downloadPinterestStream(params: {
       }
 
       const blob = new Blob(chunks, { type: 'video/mp4' });
+      storeDownloadedBlob(downloadId, blob, filename);
+
       const blobUrl = URL.createObjectURL(blob);
       triggerAnchorDownload(blobUrl, filename);
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 20000);
@@ -546,11 +623,9 @@ export async function downloadPinterestStream(params: {
       if ((err as Error).name === 'AbortError') {
         throw err;
       }
-      // Try next candidate
     }
   }
 
-  // Final fallback: direct browser download/open of the resolved MP4 stream URL
   triggerAnchorDownload(streamUrl, filename);
   onProgress({
     progress: 100,

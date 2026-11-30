@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Loader2,
+  Share2,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ interface DownloadScreenProps {
   activeDownloads: ActiveDownload[];
   onCancelDownload: (id: string) => void;
   onDismissDownload: (id: string) => void;
+  onShareDownload: (item: ActiveDownload) => void;
 }
 
 export const DownloadScreen: React.FC<DownloadScreenProps> = ({
@@ -42,6 +44,7 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
   activeDownloads,
   onCancelDownload,
   onDismissDownload,
+  onShareDownload,
 }) => {
   const detected = detectPlatform(urlInput);
   const hasUrl = urlInput.trim().length > 0;
@@ -117,7 +120,6 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
             </div>
           </div>
 
-          {/* Platform Detection Status */}
           <div className="min-h-[22px] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             {hasUrl && detected.platform !== 'unknown' ? (
               <div className="inline-flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
@@ -180,7 +182,6 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
         </div>
       </section>
 
-      {/* Real Active Downloads (only shown during real Pinterest MP4 blob downloads) */}
       {activeDownloads.length > 0 && (
         <section aria-label="Active downloads" className="space-y-3">
           {activeDownloads.map((item) => (
@@ -210,24 +211,38 @@ export const DownloadScreen: React.FC<DownloadScreenProps> = ({
                       </p>
                     </div>
 
-                    {item.status === 'downloading' ? (
-                      <button
-                        type="button"
-                        onClick={() => onCancelDownload(item.id)}
-                        className="min-h-[36px] px-3 rounded-xl text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400 active:scale-95 transition-transform duration-150 ease-out cursor-pointer shrink-0"
-                      >
-                        Cancel
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onDismissDownload(item.id)}
-                        aria-label="Dismiss"
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {item.status === 'completed' && (
+                        <button
+                          type="button"
+                          onClick={() => onShareDownload(item)}
+                          aria-label="Share downloaded video"
+                          title="Share"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400 active:scale-95 transition-transform duration-150 ease-out cursor-pointer"
+                        >
+                          <Share2 className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {item.status === 'downloading' ? (
+                        <button
+                          type="button"
+                          onClick={() => onCancelDownload(item.id)}
+                          className="min-h-[36px] px-3 rounded-xl text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400 active:scale-95 transition-transform duration-150 ease-out cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onDismissDownload(item.id)}
+                          aria-label="Dismiss"
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mt-2.5">

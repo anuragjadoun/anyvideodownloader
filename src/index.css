@@ -40,3 +40,62 @@
     scrollbar-width: none;
   }
 }
+
+@keyframes redseal-icon-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes redseal-icon-pulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+
+@keyframes redseal-title-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes redseal-line-in {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.animate-splash-icon {
+  animation:
+    redseal-icon-in 800ms cubic-bezier(0.16, 1, 0.3, 1) forwards,
+    redseal-icon-pulse 2000ms ease-in-out 1400ms infinite;
+}
+
+.animate-splash-title {
+  opacity: 0;
+  animation: redseal-title-in 800ms cubic-bezier(0.16, 1, 0.3, 1) 600ms forwards;
+}
+
+.animate-splash-line {
+  opacity: 0;
+  transform-origin: center;
+  animation: redseal-line-in 800ms cubic-bezier(0.16, 1, 0.3, 1) 600ms forwards;
+}

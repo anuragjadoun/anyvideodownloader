@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { BottomNav } from './components/BottomNav';
 import { DownloadScreen } from './components/DownloadScreen';
 import { HistorySection } from './components/HistorySection';
 import { QualityBottomSheet } from './components/QualityBottomSheet';
+import { SplashScreen } from './components/SplashScreen';
 import { TopBar } from './components/TopBar';
 import { WhatsAppStatusCard } from './components/WhatsAppStatusCard';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -16,8 +18,11 @@ import {
   fetchMediaMetadata,
   loadHistory,
   loadTheme,
+  removeHistoryEntries,
   removeHistoryEntry,
   saveTheme,
+  smartShareMedia,
+  toggleFavoriteEntry,
 } from './services/downloaderService';
 import {
   ActiveDownload,
@@ -29,6 +34,7 @@ import {
 export default function App() {
   const isOnline = useOnlineStatus();
 
+  const [showSplash, setShowSplash] = useState(true);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [activeTab, setActiveTab] = useState<'download' | 'history'>('download');
@@ -38,6 +44,7 @@ export default function App() {
   const [offlineWarning, setOfflineWarning] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [sheetMetadata, setSheetMetadata] = useState<MediaMetadata | null>(null);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
@@ -45,6 +52,17 @@ export default function App() {
   const [activeDownloads, setActiveDownloads] = useState<ActiveDownload[]>([]);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const shareHandledRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 2200);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -161,6 +179,8 @@ export default function App() {
         thumbnailUrl: metadata.thumbnailUrl,
         platform: metadata.platform,
         qualityLabel: variant.resolutionLabel,
+        sourceUrl: metadata.url,
+        directStreamUrl: variant.url,
         progress: 0,
         downloadedMB: 0,
         totalMB: null,
@@ -172,6 +192,7 @@ export default function App() {
 
     try {
       await downloadPinterestStream({
+        downloadId,
         streamUrl: variant.url,
         title: metadata.title,
         signal: controller.signal,
@@ -203,6 +224,7 @@ export default function App() {
         dateISO: new Date().toISOString(),
         sourceUrl: metadata.url,
         directStreamUrl: variant.url,
+        isFavorite: false,
       };
       setHistory(addHistoryEntry(entry));
     } catch (err) {
@@ -238,8 +260,16 @@ export default function App() {
       qualityLabel,
       dateISO: new Date().toISOString(),
       sourceUrl: metadata.url,
+      isFavorite: false,
     };
     setHistory(addHistoryEntry(entry));
+  };
+
+  const handleSmartShare = async (params: { id: string; title: string; url: string }) => {
+    const result = await smartShareMedia(params);
+    if (result === 'copied') {
+      showToast('Link copied to share');
+    }
   };
 
   const handleCancelDownload = (id: string) => {
@@ -261,6 +291,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-[#121212] text-zinc-900 dark:text-zinc-100">
+      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
+
       <TopBar
         theme={theme}
         onToggleTheme={handleToggleTheme}
@@ -288,13 +320,29 @@ export default function App() {
               activeDownloads={activeDownloads}
               onCancelDownload={handleCancelDownload}
               onDismissDownload={handleDismissDownload}
+              onShareDownload={(item) =>
+                void handleSmartShare({
+                  id: item.id,
+                  title: item.title,
+                  url: item.directStreamUrl || item.sourceUrl,
+                })
+              }
             />
           ) : (
             <>
               <HistorySection
                 entries={history}
                 onRedownload={handleRedownloadFromHistory}
+                onToggleFavorite={(id) => setHistory(toggleFavoriteEntry(id))}
+                onShareEntry={(entry) =>
+                  void handleSmartShare({
+                    id: entry.id,
+                    title: entry.title,
+                    url: entry.directStreamUrl || entry.sourceUrl,
+                  })
+                }
                 onRemoveEntry={(id) => setHistory(removeHistoryEntry(id))}
+                onBatchDelete={(ids) => setHistory(removeHistoryEntries(ids))}
                 onClearAll={() => setHistory(clearHistoryEntries())}
               />
               <WhatsAppStatusCard />
@@ -308,6 +356,17 @@ export default function App() {
           </p>
         </footer>
       </main>
+
+      {/* Subtle Share Fallback Toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-2xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold shadow-lg flex items-center gap-2 whitespace-nowrap"
+        >
+          <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
 
       <BottomNav
         activeTab={activeTab}

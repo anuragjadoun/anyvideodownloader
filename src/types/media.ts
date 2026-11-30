@@ -28,6 +28,8 @@ export interface ActiveDownload {
   thumbnailUrl: string;
   platform: PlatformType;
   qualityLabel: string;
+  sourceUrl: string;
+  directStreamUrl?: string;
   progress: number | null; // null when server doesn't send Content-Length
   downloadedMB: number;
   totalMB: number | null;
@@ -46,6 +48,7 @@ export interface HistoryEntry {
   dateISO: string;
   sourceUrl: string;
   directStreamUrl?: string;
+  isFavorite?: boolean;
 }
 
 export interface WhatsAppStatusItem {
